@@ -43,6 +43,7 @@
         <div class="cover-wrap">
           <img id="cover" class="cover" alt="" draggable="false" />
           <div id="cover-ph" class="cover-ph">♪</div>
+          <button id="card-play" class="card-play" title="Играть / пауза (Enter)">▶</button>
         </div>
         <div class="meta">
           <div id="title" class="title"></div>
@@ -71,6 +72,10 @@
       <button id="btn-play" class="play-btn" title="Пауза / воспроизведение (Пробел)">▶</button>
       <button id="btn-next" class="icon-btn" title="Следующий (↓)">⏭</button>
     </div>
+    <button id="now" class="now hidden" title="Показать играющий трек (P)">
+      <img id="now-cover" class="hidden" alt="" />
+      <span class="now-text"><span id="now-title"></span><span id="now-sub"></span></span>
+    </button>
     <div class="seek">
       <span id="pos" class="time">0:00</span>
       <input id="seek" type="range" min="0" max="1000" value="0" />
@@ -141,6 +146,8 @@
         <div><kbd>⌫</kbd> во входящие</div>
         <div><kbd>↓</kbd>/<kbd>↑</kbd> следующий / предыдущий</div>
         <div><kbd>Пробел</kbd> пауза</div>
+        <div><kbd>Enter</kbd> / двойной клик: играть показанный</div>
+        <div><kbd>P</kbd> вернуться к играющему</div>
         <div><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> перемотка ±10 с</div>
         <div><kbd>Z</kbd> отменить перенос</div>
         <div><kbd>X</kbd> разрезать альбом по .cue</div>

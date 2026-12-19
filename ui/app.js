@@ -125,6 +125,7 @@ function renderList() {
     frag.appendChild(more);
   }
   el.list.replaceChildren(frag);
+  markPlayingRow();
   scrollToCurrent();
 }
 
@@ -197,6 +198,8 @@ async function showCard({ play = false, animate = true } = {}) {
   const token = ++S.infoToken;
   try {
     const info = await invoke('track_info', { kind, rel });
+    cacheInfo(key(kind, rel), info);
+    if (S.nowKey === key(kind, rel)) renderNowPlaying(S.nowKey);
     if (token !== S.infoToken) return;
     if (info.title) el.title.textContent = info.title;
     if (info.artist) el.artist.textContent = info.artist;
@@ -336,10 +339,24 @@ function isPlayingCurrent() {
   return S.status.key === key(S.tab, S.cur);
 }
 
+/// Space / bottom ▶: pause or resume whatever is loaded; nothing loaded -> play the card.
 async function togglePlay() {
-  if (!S.cur) return;
-  if (!S.status.key || !isPlayingCurrent()) return playCurrent();
-  await invoke('toggle');
+  if (S.status.key) return invoke('toggle');
+  return playCurrent();
+}
+
+/// The card's own ▶: play the shown track, or pause/resume it if it's the loaded one.
+function cardIsLoaded() {
+  return !!S.cur && S.status.key === key(S.tab, S.cur) && !S.status.ended;
+}
+
+$('card-play').addEventListener('click', () => (cardIsLoaded() ? invoke('toggle') : playCurrent()));
+
+function renderCardPlay() {
+  const on = cardIsLoaded() && S.status.playing;
+  const btn = $('card-play');
+  btn.textContent = on ? '❚❚' : '▶';
+  btn.classList.toggle('on', on);
 }
 
 async function seekBy(delta) {
@@ -347,14 +364,21 @@ async function seekBy(delta) {
   await invoke('seek', { secs: Math.max(0, (S.status.position || 0) + delta) });
 }
 
-function select(rel, { play } = {}) {
-  const shouldPlay = play ?? (S.cfg.autoplay || !!S.status.playing);
+/// Moving on from the card `k` (skip, sort) starts the next one only when `k`
+/// is the loaded track: a listening session continues, browsing never starts
+/// or interrupts playback.
+function continuesPlayback(k) {
+  return S.status.key === k && (S.cfg.autoplay || !!S.status.playing);
+}
+
+/// Show a card; play it only when asked (double-click, Enter, skip from the playing card).
+function select(rel, { play = false } = {}) {
   if (rel === S.cur) {
-    if (shouldPlay) playCurrent();
+    if (play) playCurrent();
     return;
   }
   S.cur = rel;
-  showCard({ play: shouldPlay });
+  showCard({ play });
 }
 
 function step(dir) {
@@ -368,7 +392,69 @@ function step(dir) {
     el.card.classList.add('shake');
     return;
   }
-  select(items[j].rel);
+  select(items[j].rel, { play: continuesPlayback(key(S.tab, S.cur)) });
+}
+
+function splitKey(k) {
+  const i = k.indexOf(':');
+  return [k.slice(0, i), k.slice(i + 1)];
+}
+
+/// When a track ends, the next one in its own folder list plays. The card
+/// follows only if it was showing the finished track.
+function advanceAfterEnd(endedKey) {
+  const [kind, rel] = splitKey(endedKey);
+  const list = S.lists[kind] || [];
+  const i = list.findIndex((e) => e.rel === rel);
+  const next = i >= 0 ? list[i + 1] : null;
+  if (!next) return;
+  if (kind === S.tab && S.cur === rel) {
+    select(next.rel, { play: true });
+  } else {
+    invoke('play', { kind, rel: next.rel, start: 0 }).catch((e) => toast(errText(e), { error: true }));
+  }
+}
+
+// ---------- "now playing" in the player bar ----------
+
+const infoCache = new Map(); // key -> { title, artist, cover }, small LRU
+
+function cacheInfo(k, info) {
+  infoCache.delete(k);
+  infoCache.set(k, { title: info.title, artist: info.artist, cover: info.cover });
+  if (infoCache.size > 40) infoCache.delete(infoCache.keys().next().value);
+}
+
+async function renderNowPlaying(k) {
+  const box = $('now');
+  box.classList.toggle('hidden', !k);
+  markPlayingRow();
+  if (!k) return;
+  const [kind, rel] = splitKey(k);
+  let info = infoCache.get(k);
+  if (!info) {
+    info = { title: guess(rel).title, artist: guess(rel).artist, cover: null };
+    try {
+      const full = await invoke('track_info', { kind, rel });
+      cacheInfo(k, full);
+      info = infoCache.get(k);
+    } catch (_) { /* keep the guess */ }
+    if (S.nowKey !== k) return; // changed while loading
+  }
+  $('now-title').textContent = info.title || guess(rel).title;
+  $('now-sub').textContent = [info.artist || guess(rel).artist, LABEL[kind]].filter(Boolean).join(' · ');
+  const img = $('now-cover');
+  if (info.cover) img.src = info.cover; else img.removeAttribute('src');
+  img.classList.toggle('hidden', !info.cover);
+}
+
+function markPlayingRow() {
+  el.list.querySelectorAll('.row.playing').forEach((r) => r.classList.remove('playing'));
+  if (!S.nowKey) return;
+  const [kind, rel] = splitKey(S.nowKey);
+  if (kind !== S.tab) return;
+  const row = el.list.querySelector(`.row[data-rel="${CSS.escape(rel)}"]`);
+  if (row) row.classList.add('playing');
 }
 
 async function pollStatus() {
@@ -384,6 +470,7 @@ async function pollStatus() {
       setFill(el.seek);
     }
     renderOutBadge();
+    renderCardPlay();
 
     if (st.notice && st.key && S.noticeKey !== st.key) {
       S.noticeKey = st.key;
@@ -393,14 +480,14 @@ async function pollStatus() {
       S.noticeKey = 'err:' + st.key;
       toast(st.error, { error: true, ms: 6000 });
     }
-    // Track finished: move on to the next card (no sorting).
+    if ((st.key || null) !== (S.nowKey || null)) {
+      S.nowKey = st.key || null;
+      renderNowPlaying(S.nowKey);
+    }
+    // Track finished: on to the next one (no sorting).
     if (st.ended && st.key && st.key !== S.endedKey) {
       S.endedKey = st.key;
-      if (st.key === key(S.tab, S.cur)) {
-        const items = view();
-        const i = items.findIndex((e) => e.rel === S.cur);
-        if (i >= 0 && i < items.length - 1) select(items[i + 1].rel, { play: true });
-      }
+      advanceAfterEnd(st.key);
     }
   } catch (_) { /* ignore */ }
 }
@@ -476,6 +563,8 @@ async function sortTo(dest) {
   const items = view();
   const i = items.findIndex((e) => e.rel === rel);
   const next = items[i + 1] || items[i - 1] || null;
+  const wasPlaying = S.status.key === key(from, rel);
+  const playNext = continuesPlayback(key(from, rel));
 
   try {
     const [newRel] = await Promise.all([invoke('move_track', { from, rel, to: dest }), flyOut(dest)]);
@@ -483,12 +572,12 @@ async function sortTo(dest) {
     const idx = S.lists[from].findIndex((e) => e.rel === rel);
     const [entry] = S.lists[from].splice(idx, 1);
     insertSorted(S.lists[dest], { ...entry, rel: newRel });
-    S.history.push({ from, to: dest, rel: newRel });
+    S.history.push({ from, to: dest, rel: newRel, wasPlaying });
     S.cur = next ? next.rel : null;
     resetCard();
     renderCounts();
     renderList();
-    showCard({ play: S.cfg.autoplay });
+    showCard({ play: playNext });
     toast(`${dest === 'fav' ? '♥' : dest === 'trash' ? '🗑' : '↩'} ${title} → ${LABEL[dest]}`, { undo: true });
   } catch (e) {
     resetCard();
@@ -515,7 +604,8 @@ async function undo() {
     renderTabs();
     renderCounts();
     renderList();
-    showCard({ play: S.cfg.autoplay });
+    // Resume it only if it was the one playing when it got moved.
+    showCard({ play: !!h.wasPlaying });
     toast(`Отменено: возвращено в «${LABEL[h.from]}»`);
   } catch (e) {
     toast(`Не удалось отменить: ${errText(e)}`, { error: true });
@@ -664,6 +754,7 @@ async function focusPlaying() {
   if (!S.lists[kind] || !S.lists[kind].some((e) => e.rel === rel)) return;
   const inView = kind === S.tab && view().some((e) => e.rel === rel);
   if (!inView) {
+    if (kind !== S.tab) lastCur[S.tab] = S.cur;
     S.tab = kind;
     S.filter = '';
     el.search.value = '';
@@ -778,20 +869,31 @@ async function rescan() {
   showCard({ play: false });
 }
 
+const lastCur = {}; // tab -> card shown when we left it
+
 function switchTab(tab) {
   if (tab === S.tab) return;
+  lastCur[S.tab] = S.cur;
   S.tab = tab;
-  S.cur = null;
+  // Back in the tab of the playing track: show that track; else where we left off.
+  const [pk, prel] = S.nowKey ? splitKey(S.nowKey) : [];
+  S.cur = pk === tab ? prel : lastCur[tab] || null;
   renderTabs();
   renderList();
   showCard({ play: false });
 }
 
 document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)));
+// Click shows a track, double-click plays it.
 el.list.addEventListener('click', (e) => {
+  const row = e.target.closest('.row');
+  if (row) select(row.dataset.rel);
+});
+el.list.addEventListener('dblclick', (e) => {
   const row = e.target.closest('.row');
   if (row) select(row.dataset.rel, { play: true });
 });
+$('now').addEventListener('click', () => focusPlaying());
 el.search.addEventListener('input', () => {
   S.filter = el.search.value.trim().toLowerCase();
   renderList();
@@ -852,6 +954,8 @@ document.addEventListener('keydown', (e) => {
     case 'KeyZ': undo(); break;
     case 'KeyE': toggleExclusive(); break;
     case 'KeyX': splitCurrent(); break;
+    case 'Enter': case 'NumpadEnter': playCurrent(); break;
+    case 'KeyP': focusPlaying(); break;
     case 'KeyR': rescan(); break;
     case 'Digit1': switchTab('inbox'); break;
     case 'Digit2': switchTab('fav'); break;
