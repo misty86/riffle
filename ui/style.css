@@ -120,7 +120,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 .card {
   position: relative;
-  width: min(380px, 80%);
+  /* Shrinks with window height too, so cover + text + buttons always fit. */
+  width: min(380px, 80%, calc(100vh - 400px));
+  min-width: 240px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 22px;
@@ -159,6 +161,25 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .badge.subtle { color: var(--muted); font-weight: 500; }
 .badge.warn { background: rgba(255, 180, 60, 0.15); color: #ffb43c; }
+
+.split-btn {
+  margin-top: 14px; width: 100%; padding: 9px 12px; border-radius: 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.04);
+  font-size: 13px; font-weight: 600; transition: all 0.15s;
+}
+.split-btn:hover:not(:disabled) { border-color: var(--fav); color: var(--fav); background: rgba(61, 220, 151, 0.06); }
+.split-btn:disabled { opacity: 0.55; cursor: default; }
+
+.split-all {
+  display: flex; align-items: center; gap: 16px; margin: 4px 0 16px;
+  padding: 12px 14px; border-radius: 12px; background: #0f1015; font-size: 14px;
+}
+.split-all > div { flex: 1; }
+.split-all small { color: var(--muted); font-size: 12px; }
+.split-all button {
+  padding: 9px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); white-space: nowrap;
+}
+.split-all button:disabled { opacity: 0.5; cursor: default; }
 
 .stamp {
   position: absolute; top: 34px; z-index: 2;

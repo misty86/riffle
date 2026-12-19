@@ -107,14 +107,14 @@ function renderList() {
   const frag = document.createDocumentFragment();
   const n = Math.min(items.length, MAX_ROWS);
   for (let i = 0; i < n; i++) {
-    const { rel } = items[i];
+    const { rel, cue_tracks } = items[i];
     const g = guess(rel);
     const row = document.createElement('div');
     row.className = 'row' + (rel === S.cur ? ' current' : '');
     row.dataset.rel = rel;
     row.innerHTML = '<div class="r-title"></div><div class="r-ext"></div><div class="r-sub"></div>';
     row.children[0].textContent = g.title;
-    row.children[1].textContent = g.ext;
+    row.children[1].textContent = cue_tracks ? `${g.ext} · ✂${cue_tracks}` : g.ext;
     row.children[2].textContent = [g.artist, g.album].filter(Boolean).join(' — ');
     frag.appendChild(row);
   }
@@ -189,6 +189,7 @@ async function showCard({ play = false, animate = true } = {}) {
   el.fmt.textContent = g.ext;
   el.fmt.className = 'badge';
   el.where.textContent = g.folder || LABEL[kind];
+  renderSplitButton();
   showCover(null);
 
   if (play) playCurrent();
@@ -211,6 +212,109 @@ async function showCard({ play = false, animate = true } = {}) {
     showCover(info.cover);
   } catch (_) { /* tags are optional */ }
 }
+
+// ---------- splitting album images ----------
+
+const splitBtn = $('split-btn');
+
+function currentEntry() {
+  return S.lists[S.tab].find((e) => e.rel === S.cur);
+}
+
+function plural(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+
+function renderSplitButton() {
+  const e = currentEntry();
+  const show = !!(e && e.cue_tracks && S.tab !== 'trash');
+  splitBtn.classList.toggle('hidden', !show);
+  if (!show || S.splitting) return;
+  const n = e.cue_tracks;
+  splitBtn.disabled = !e.cue_ok;
+  splitBtn.textContent = e.cue_ok
+    ? `✂ Разрезать на ${n} ${plural(n, 'трек', 'трека', 'треков')}`
+    : `✂ ${n} ${plural(n, 'трек', 'трека', 'треков')} · ${guess(e.rel).ext} пока не режется`;
+}
+
+window.__TAURI__.event.listen('split-progress', ({ payload: p }) => {
+  const album = p.albums > 1 ? ` (альбом ${p.album}/${p.albums})` : '';
+  const text = `✂ ${p.name}: ${p.done}/${p.total}${album}`;
+  if (S.splitting === 'one') splitBtn.textContent = `Режу… ${p.done}/${p.total}`;
+  if (S.splitting === 'all') $('split-all-btn').textContent = `Режу ${p.album}/${p.albums}…`;
+  toast(text, { ms: 60000 });
+});
+
+/// After splitting, show the first new track from the image's folder.
+function selectFirstIn(folderPrefix) {
+  const first = S.lists[S.tab].find((e) => e.rel.startsWith(folderPrefix));
+  if (first) S.cur = first.rel;
+}
+
+async function splitCurrent() {
+  const e = currentEntry();
+  if (!e || !e.cue_tracks || !e.cue_ok || S.tab === 'trash' || S.splitting) return;
+  S.splitting = 'one';
+  splitBtn.disabled = true;
+  splitBtn.textContent = 'Режу…';
+  const wasPlaying = S.status.key === key(S.tab, e.rel) && S.status.playing;
+  const folder = e.rel.includes('/') ? e.rel.slice(0, e.rel.lastIndexOf('/') + 1) : '';
+  try {
+    const n = await invoke('split_image', { kind: S.tab, rel: e.rel });
+    S.splitting = null;
+    S.history = S.history.filter((h) => h.rel !== e.rel);
+    await rescan();
+    if (folder) selectFirstIn(folder);
+    showCard({ play: wasPlaying });
+    toast(`✂ Разрезано на ${n} ${plural(n, 'трек', 'трека', 'треков')}, оригинал в «Мусоре»`, { ms: 5000 });
+  } catch (err) {
+    S.splitting = null;
+    renderSplitButton();
+    toast(errText(err), { error: true, ms: 8000 });
+  }
+}
+
+function splittableCounts() {
+  let ok = 0, other = 0;
+  for (const k of ['inbox', 'fav']) for (const e of S.lists[k]) if (e.cue_tracks) e.cue_ok ? ok++ : other++;
+  return { ok, other };
+}
+
+function renderSplitAll() {
+  const { ok, other } = splittableCounts();
+  const btn = $('split-all-btn');
+  btn.disabled = !ok || !!S.splitting;
+  if (!S.splitting) btn.textContent = ok ? `✂ Разрезать все (${ok})` : '✂ Разрезать все';
+  $('split-all-hint').textContent =
+    (ok ? `Найдено ${ok} с .cue во Входящих и Избранном. ` : 'Образов с .cue не найдено. ') +
+    (other ? `Ещё ${other} в APE/WavPack: они пока не режутся. ` : '') +
+    'Треки появятся рядом, оригиналы уйдут в «Мусор».';
+}
+
+$('split-all-btn').addEventListener('click', async () => {
+  if (S.splitting) return;
+  S.splitting = 'all';
+  renderSplitAll();
+  try {
+    const r = await invoke('split_all');
+    S.splitting = null;
+    S.history = [];
+    await rescan();
+    renderSplitAll();
+    let msg = `✂ Разрезано альбомов: ${r.albums}, треков: ${r.tracks}`;
+    if (r.errors.length) msg += `. Ошибки: ${r.errors.join('; ')}`;
+    toast(msg, { error: r.errors.length > 0, ms: r.errors.length ? 15000 : 6000 });
+  } catch (err) {
+    S.splitting = null;
+    renderSplitAll();
+    toast(errText(err), { error: true, ms: 8000 });
+  }
+});
+
+splitBtn.addEventListener('click', splitCurrent);
 
 // ---------- playback ----------
 
@@ -354,7 +458,7 @@ function resetCard() {
 }
 
 async function sortTo(dest) {
-  if (!S.cur || S.busy) return;
+  if (!S.cur || S.busy || S.splitting === 'one') return;
   if (dest === S.tab) {
     resetCard();
     el.card.classList.remove('shake');
@@ -425,7 +529,7 @@ async function undo() {
 (function setupDrag() {
   let start = null;
   el.card.addEventListener('pointerdown', (e) => {
-    if (S.busy || e.button !== 0) return;
+    if (S.busy || e.button !== 0 || e.target.closest('button')) return;
     start = { x: e.clientX, y: e.clientY };
     try { el.card.setPointerCapture(e.pointerId); } catch (_) { /* synthetic events */ }
     el.card.classList.add('dragging');
@@ -469,6 +573,7 @@ function fillSettings() {
   $('cfg-exclusive').checked = S.cfg.exclusive;
   $('cfg-autoplay').checked = S.cfg.autoplay;
   fillHotkeys();
+  renderSplitAll();
   $('exclusive-hint').textContent = IS_MAC
     ? 'CoreAudio переключает частоту устройства под файл (44.1 / 96 / 192 кГц…), без ресэмплинга. Громкость должна быть 100%.'
     : 'WASAPI Exclusive: звук идёт на ЦАП как есть, без микшера Windows. Пока играет плеер, другие звуки молчат. Громкость должна быть 100%.';
@@ -746,6 +851,7 @@ document.addEventListener('keydown', (e) => {
     case 'Space': e.preventDefault(); togglePlay(); break;
     case 'KeyZ': undo(); break;
     case 'KeyE': toggleExclusive(); break;
+    case 'KeyX': splitCurrent(); break;
     case 'KeyR': rescan(); break;
     case 'Digit1': switchTab('inbox'); break;
     case 'Digit2': switchTab('fav'); break;

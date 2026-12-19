@@ -23,6 +23,8 @@ rubato = "0.16"
 walkdir = "2"
 base64 = "0.22"
 tauri-plugin-global-shortcut = "2"
+flacenc = "0.5.1"
+encoding_rs = "0.8.44"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.19"
@@ -32,3 +34,8 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+# Decoding/encoding is far too slow unoptimized; keep our own code debuggable.
+[profile.dev.package."*"]
+opt-level = 3
+

@@ -52,6 +52,7 @@
             <span id="fmt" class="badge"></span>
             <span id="where" class="badge subtle"></span>
           </div>
+          <button id="split-btn" class="split-btn hidden" title="Разрезать альбом на отдельные FLAC по .cue (X)"></button>
         </div>
       </div>
 
@@ -126,6 +127,14 @@
       </label>
       <div id="hk-list" class="hk-list"></div>
 
+      <div class="split-all">
+        <div>
+          <b>Альбомы одним файлом</b><br />
+          <small id="split-all-hint"></small>
+        </div>
+        <button id="split-all-btn">✂ Разрезать все</button>
+      </div>
+
       <div class="keys">
         <div><kbd>→</kbd> в избранное</div>
         <div><kbd>←</kbd> в мусор</div>
@@ -134,6 +143,7 @@
         <div><kbd>Пробел</kbd> пауза</div>
         <div><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> перемотка ±10 с</div>
         <div><kbd>Z</kbd> отменить перенос</div>
+        <div><kbd>X</kbd> разрезать альбом по .cue</div>
         <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> вкладки</div>
       </div>
 

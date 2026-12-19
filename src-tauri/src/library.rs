@@ -30,22 +30,33 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Serialize)]
 pub struct Entry {
     pub rel: String,
     pub size: u64,
+    /// Album image (whole album in one file + .cue): number of tracks inside.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cue_tracks: usize,
+    /// The image's format can be split without ffmpeg.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cue_ok: bool,
 }
 
-/// All audio files under `root`, as '/'-separated relative paths, sorted.
-/// Directories in `exclude` (the other two library folders, if nested) are skipped.
-pub fn scan(root: &Path, exclude: &[PathBuf]) -> Vec<Entry> {
-    if root.as_os_str().is_empty() || !root.is_dir() {
-        return Vec::new();
-    }
-    let mut out: Vec<Entry> = WalkDir::new(root)
+pub fn rel_of(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    Some(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
+}
+
+fn walk(root: &Path, exclude: &[PathBuf]) -> impl Iterator<Item = walkdir::DirEntry> {
+    let exclude = exclude.to_vec();
+    WalkDir::new(root)
         .follow_links(true)
         .into_iter()
-        .filter_entry(|e| {
+        .filter_entry(move |e| {
             let name = e.file_name().to_string_lossy();
             // Hidden files, including macOS "._" AppleDouble junk on external drives.
             if e.depth() > 0 && name.starts_with('.') {
@@ -54,13 +65,48 @@ pub fn scan(root: &Path, exclude: &[PathBuf]) -> Vec<Entry> {
             !(e.file_type().is_dir() && e.depth() > 0 && exclude.iter().any(|x| same_dir(e.path(), x)))
         })
         .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file() && AUDIO_EXTS.contains(&ext_of(e.path()).as_str()))
-        .filter_map(|e| {
-            let rel = e.path().strip_prefix(root).ok()?;
-            let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-            Some(Entry { rel, size: e.metadata().map(|m| m.len()).unwrap_or(0) })
-        })
-        .collect();
+        .filter(|e| e.file_type().is_file())
+}
+
+/// All album images under `root`.
+pub fn images(root: &Path, exclude: &[PathBuf]) -> Vec<(PathBuf, crate::cue::Image)> {
+    if root.as_os_str().is_empty() || !root.is_dir() {
+        return Vec::new();
+    }
+    walk(root, exclude)
+        .filter(|e| ext_of(e.path()) == "cue")
+        .flat_map(|e| crate::cue::images_in(e.path()))
+        .collect()
+}
+
+/// All audio files under `root`, as '/'-separated relative paths, sorted.
+/// Directories in `exclude` (the other two library folders, if nested) are skipped.
+pub fn scan(root: &Path, exclude: &[PathBuf]) -> Vec<Entry> {
+    if root.as_os_str().is_empty() || !root.is_dir() {
+        return Vec::new();
+    }
+    let mut cues = Vec::new();
+    let mut out: Vec<Entry> = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for e in walk(root, exclude) {
+        let ext = ext_of(e.path());
+        if ext == "cue" {
+            cues.push(e.path().to_path_buf());
+        } else if AUDIO_EXTS.contains(&ext.as_str()) {
+            if let Some(rel) = rel_of(root, e.path()) {
+                out.push(Entry { rel, size: e.metadata().map(|m| m.len()).unwrap_or(0), cue_tracks: 0, cue_ok: false });
+                paths.push(e.path().to_path_buf());
+            }
+        }
+    }
+    let images: std::collections::HashMap<PathBuf, crate::cue::Image> =
+        cues.iter().flat_map(|c| crate::cue::images_in(c)).collect();
+    for (entry, path) in out.iter_mut().zip(&paths) {
+        if let Some(img) = images.get(path) {
+            entry.cue_tracks = img.tracks;
+            entry.cue_ok = crate::cue::SPLITTABLE_EXTS.contains(&ext_of(path).as_str());
+        }
+    }
     out.sort_by_cached_key(|e| e.rel.to_lowercase());
     out
 }
@@ -74,7 +120,7 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(root.join(relp))
 }
 
-fn unique_target(dst: PathBuf) -> PathBuf {
+pub fn unique_target(dst: PathBuf) -> PathBuf {
     if !dst.exists() {
         return dst;
     }
