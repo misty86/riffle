@@ -662,6 +662,7 @@ function fillSettings() {
   $('cfg-trash').value = S.cfg.trash;
   $('cfg-exclusive').checked = S.cfg.exclusive;
   $('cfg-autoplay').checked = S.cfg.autoplay;
+  applyTheme(S.cfg.theme);
   fillHotkeys();
   renderSplitAll();
   $('exclusive-hint').textContent = IS_MAC
@@ -796,6 +797,7 @@ function openSettings() {
 
 function closeSettings() {
   el.settings.classList.add('hidden');
+  applyTheme(S.cfg.theme); // drop an unsaved theme preview
 }
 
 function sibling(path, name) {
@@ -828,6 +830,7 @@ $('cfg-save').addEventListener('click', async () => {
     trash: $('cfg-trash').value,
     exclusive: $('cfg-exclusive').checked,
     autoplay: $('cfg-autoplay').checked,
+    theme: S.themePreview || S.cfg.theme,
     hotkeys_enabled: $('cfg-hk-enabled').checked,
     hotkeys: Object.fromEntries(
       [...document.querySelectorAll('.hk-input')].map((i) => [i.dataset.action, i.dataset.accel])
@@ -956,6 +959,7 @@ document.addEventListener('keydown', (e) => {
     case 'KeyX': splitCurrent(); break;
     case 'Enter': case 'NumpadEnter': playCurrent(); break;
     case 'KeyP': focusPlaying(); break;
+    case 'KeyT': toggleTheme(); break;
     case 'KeyR': rescan(); break;
     case 'Digit1': switchTab('inbox'); break;
     case 'Digit2': switchTab('fav'); break;
@@ -964,8 +968,51 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+
+// ---------- theme ----------
+
+const darkMQ = matchMedia('(prefers-color-scheme: dark)');
+
+/// pref: "system" | "dark" | "light". Also sets the native title bar.
+function applyTheme(pref) {
+  pref = pref === 'dark' || pref === 'light' ? pref : 'system';
+  const t = pref === 'system' ? (darkMQ.matches ? 'dark' : 'light') : pref;
+  document.documentElement.dataset.theme = t;
+  $('btn-theme').textContent = t === 'light' ? '☾' : '☀';
+  document.querySelectorAll('#theme-seg button').forEach((b) => b.classList.toggle('on', b.dataset.theme === pref));
+  try { localStorage.setItem('theme', t); } catch (_) { /* ignore */ }
+  window.__TAURI__.window.getCurrentWindow().setTheme(pref === 'system' ? null : pref).catch(() => {});
+  S.themePreview = pref;
+}
+
+// Paint with the last theme right away, before the config arrives.
+try { document.documentElement.dataset.theme = localStorage.getItem('theme') || 'dark'; } catch (_) { /* ignore */ }
+darkMQ.addEventListener('change', () => applyTheme(S.themePreview || S.cfg.theme));
+
+async function saveTheme(pref) {
+  applyTheme(pref);
+  const cfg = { ...S.cfg, theme: pref };
+  try {
+    reportHotkeyErrors(await invoke('save_config', { cfg }));
+    S.cfg = cfg;
+  } catch (e) {
+    toast(errText(e), { error: true });
+  }
+}
+
+// Quick toggle: flips what's on screen and pins it.
+function toggleTheme() {
+  saveTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
+}
+$('btn-theme').addEventListener('click', toggleTheme);
+// In settings: preview now, persist on "Save", revert on "Cancel".
+document.querySelectorAll('#theme-seg button').forEach((b) =>
+  b.addEventListener('click', () => applyTheme(b.dataset.theme))
+);
+
 (async function init() {
   S.cfg = await invoke('get_config');
+  applyTheme(S.cfg.theme);
   el.volume.value = Math.round(S.cfg.volume * 100);
   setFill(el.volume);
   setFill(el.seek);

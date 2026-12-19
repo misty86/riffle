@@ -19,6 +19,8 @@ pub struct Config {
     pub hotkeys_enabled: bool,
     /// action ("fav", "trash", "toggle", "next", "undo") -> accelerator, e.g. "Ctrl+Alt+ArrowRight".
     pub hotkeys: BTreeMap<String, String>,
+    /// "system", "dark" or "light".
+    pub theme: String,
 }
 
 fn default_hotkeys() -> BTreeMap<String, String> {
@@ -45,6 +47,7 @@ impl Default for Config {
             volume: 1.0,
             hotkeys_enabled: true,
             hotkeys: default_hotkeys(),
+            theme: "system".into(),
         }
     }
 }

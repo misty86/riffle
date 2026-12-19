@@ -20,6 +20,7 @@
     </nav>
     <div class="top-actions">
       <button id="btn-rescan" class="icon-btn" title="Пересканировать папки (R)">⟳</button>
+      <button id="btn-theme" class="icon-btn" title="Светлая / тёмная тема (T)">☀</button>
       <button id="btn-settings" class="icon-btn" title="Настройки">⚙</button>
     </div>
   </header>
@@ -123,6 +124,15 @@
         <span><b>Автовоспроизведение</b><br /><small>Карточка начинает играть сразу после свайпа</small></span>
       </label>
 
+      <div class="theme-row">
+        <b>Тема</b>
+        <div id="theme-seg" class="seg">
+          <button data-theme="system">Как в системе</button>
+          <button data-theme="dark">Тёмная</button>
+          <button data-theme="light">Светлая</button>
+        </div>
+      </div>
+
       <label class="check">
         <input id="cfg-hk-enabled" type="checkbox" />
         <span>
@@ -148,6 +158,7 @@
         <div><kbd>Пробел</kbd> пауза</div>
         <div><kbd>Enter</kbd> / двойной клик: играть показанный</div>
         <div><kbd>P</kbd> вернуться к играющему</div>
+        <div><kbd>T</kbd> светлая / тёмная тема</div>
         <div><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> перемотка ±10 с</div>
         <div><kbd>Z</kbd> отменить перенос</div>
         <div><kbd>X</kbd> разрезать альбом по .cue</div>
