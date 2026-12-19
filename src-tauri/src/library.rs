@@ -104,7 +104,8 @@ pub fn scan(root: &Path, exclude: &[PathBuf]) -> Vec<Entry> {
     for (entry, path) in out.iter_mut().zip(&paths) {
         if let Some(img) = images.get(path) {
             entry.cue_tracks = img.tracks;
-            entry.cue_ok = crate::cue::SPLITTABLE_EXTS.contains(&ext_of(path).as_str());
+            entry.cue_ok = crate::cue::SPLITTABLE_EXTS.contains(&ext_of(path).as_str())
+                && (!crate::ffmpeg::handles(path) || crate::ffmpeg::locate().is_some());
         }
     }
     out.sort_by_cached_key(|e| e.rel.to_lowercase());
@@ -276,6 +277,29 @@ pub fn track_info(path: &Path) -> TrackInfo {
     let ext = ext_of(path);
     let mut info = TrackInfo { codec: ext.to_uppercase(), ..Default::default() };
 
+    if crate::ffmpeg::handles(path) {
+        if let Ok(p) = crate::ffmpeg::probe(path) {
+            let tag = |k: &str| p.tags.get(k).cloned();
+            info.title = tag("title");
+            info.artist = tag("artist").or_else(|| tag("album_artist")).or_else(|| tag("album artist"));
+            info.album = tag("album");
+            info.year = tag("date").or_else(|| tag("year")).map(|s| s.chars().take(4).collect());
+            info.codec = p.codec.clone();
+            info.sample_rate = Some(p.rate);
+            info.bits = p.bits;
+            info.channels = Some(p.channels);
+            info.duration = p.duration;
+            info.playable = true;
+            if p.has_cover {
+                info.cover = crate::ffmpeg::cover(path).map(|(mime, b)| data_url(&mime, &b));
+            }
+        }
+        if info.cover.is_none() {
+            info.cover = path.parent().and_then(folder_cover);
+        }
+        return info;
+    }
+
     let probed = File::open(path).ok().and_then(|f| {
         let mss = MediaSourceStream::new(Box::new(f), Default::default());
         let mut hint = Hint::new();
@@ -315,7 +339,7 @@ pub fn track_info(path: &Path) -> TrackInfo {
                     s => s.to_uppercase(),
                 };
             }
-            info.playable = ext != "ape";
+            info.playable = true;
         }
     }
     if info.cover.is_none() {

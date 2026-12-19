@@ -222,7 +222,7 @@ async function showCard({ play = false, animate = true } = {}) {
     if (info.bits && info.sample_rate) fmt += ` · ${info.bits}/${+(info.sample_rate / 1000).toFixed(1)}`;
     else if (info.sample_rate) fmt += ` · ${+(info.sample_rate / 1000).toFixed(1)} kHz`;
     if (!info.playable) {
-      fmt += ' · только сортировка';
+      fmt += needsFfmpeg(rel) ? ' · нужен ffmpeg' : ' · только сортировка';
       el.fmt.className = 'badge warn';
     }
     el.fmt.textContent = fmt;
@@ -254,7 +254,7 @@ function renderSplitButton() {
   splitBtn.disabled = !e.cue_ok;
   splitBtn.textContent = e.cue_ok
     ? `✂ Разрезать на ${n} ${plural(n, 'трек', 'трека', 'треков')}`
-    : `✂ ${n} ${plural(n, 'трек', 'трека', 'треков')} · ${guess(e.rel).ext} пока не режется`;
+    : `✂ ${n} ${plural(n, 'трек', 'трека', 'треков')} · ${needsFfmpeg(e.rel) ? 'нужен ffmpeg' : guess(e.rel).ext + ' не режется'}`;
 }
 
 window.__TAURI__.event.listen('split-progress', ({ payload: p }) => {
@@ -300,6 +300,18 @@ function splittableCounts() {
   return { ok, other };
 }
 
+function needsFfmpeg(rel) {
+  return /\.(ape|wv)$/i.test(rel);
+}
+
+/// ffmpeg status line in settings (APE/WavPack need it).
+async function renderFfmpeg() {
+  const [path, hint] = await invoke('ffmpeg_status');
+  const box = $('ffmpeg-hint');
+  box.classList.toggle('missing', !path);
+  box.textContent = path ? 'ffmpeg найден: APE и WavPack играют и режутся.' : hint;
+}
+
 function renderSplitAll() {
   const { ok, other } = splittableCounts();
   const btn = $('split-all-btn');
@@ -307,7 +319,7 @@ function renderSplitAll() {
   if (!S.splitting) btn.textContent = ok ? `✂ Разрезать все (${ok})` : '✂ Разрезать все';
   $('split-all-hint').textContent =
     (ok ? `Найдено ${ok} с .cue во Входящих и Избранном. ` : 'Образов с .cue не найдено. ') +
-    (other ? `Ещё ${other} в APE/WavPack: они пока не режутся. ` : '') +
+    (other ? `Ещё ${other} не режутся (APE/WavPack без ffmpeg). ` : '') +
     'Треки появятся рядом, оригиналы уйдут в «Мусор».';
 }
 
@@ -679,6 +691,7 @@ function fillSettings() {
   applyTheme(S.cfg.theme);
   fillHotkeys();
   renderSplitAll();
+  renderFfmpeg();
   $('exclusive-hint').textContent = IS_MAC
     ? 'CoreAudio переключает частоту устройства под файл (44.1 / 96 / 192 кГц…), без ресэмплинга. Громкость должна быть 100%.'
     : 'WASAPI Exclusive: звук идёт на ЦАП как есть, без микшера Windows. Пока играет плеер, другие звуки молчат. Громкость должна быть 100%.';

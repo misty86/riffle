@@ -396,3 +396,5 @@ kbd {
 }
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--surface-2); color: var(--text); box-shadow: 0 1px 3px var(--shadow); }
+.ff-hint { display: inline-block; margin-top: 4px; }
+.ff-hint.missing { color: var(--warn); user-select: text; -webkit-user-select: text; }

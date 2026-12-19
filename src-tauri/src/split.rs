@@ -17,6 +17,7 @@ use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey};
 use symphonia::core::probe::Hint;
 
 use crate::cue::{self, CueTrack, Image};
+use crate::ffmpeg;
 use crate::library;
 
 /// Windows-illegal characters (also unsafe on macOS for '/' and ':').
@@ -169,24 +170,70 @@ impl Writer<'_> {
     }
 }
 
+/// Where the image's samples come from: symphonia, or ffmpeg for APE/WavPack.
+enum Samples {
+    Sym {
+        format: Box<dyn symphonia::core::formats::FormatReader>,
+        decoder: Box<dyn symphonia::core::codecs::Decoder>,
+        track_id: u32,
+        sbuf: Option<SampleBuffer<i32>>,
+    },
+    Ff(ffmpeg::Pcm),
+}
+
+impl Samples {
+    /// Next block of interleaved, left-justified i32 samples. Fills in
+    /// channels/bits from the first packet when the container didn't say.
+    fn next(&mut self, out: &mut Vec<i32>, channels: &mut usize, bits: &mut usize) -> Result<bool, String> {
+        match self {
+            Samples::Ff(pcm) => pcm.read_i32(out, 4096 * *channels),
+            Samples::Sym { format, decoder, track_id, sbuf } => loop {
+                let packet = match format.next_packet() {
+                    Ok(p) => p,
+                    Err(SymErr::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+                    Err(e) => return Err(format!("ошибка чтения образа: {e}")),
+                };
+                if packet.track_id() != *track_id {
+                    continue;
+                }
+                let decoded = decoder.decode(&packet).map_err(|e| format!("ошибка декодирования: {e}"))?;
+                let spec = *decoded.spec();
+                if *channels == 0 {
+                    *channels = spec.channels.count();
+                }
+                if *bits == 0 {
+                    *bits = match &decoded {
+                        AudioBufferRef::U8(_) | AudioBufferRef::S8(_) => 8,
+                        AudioBufferRef::U16(_) | AudioBufferRef::S16(_) => 16,
+                        AudioBufferRef::U24(_) | AudioBufferRef::S24(_) => 24,
+                        AudioBufferRef::U32(_) | AudioBufferRef::S32(_) => 32,
+                        _ => return Err("образ в плавающей точке: не lossless-формат".into()),
+                    };
+                }
+                let need = decoded.capacity() * spec.channels.count();
+                let sb = match sbuf {
+                    Some(b) if b.capacity() >= need => b,
+                    _ => sbuf.insert(SampleBuffer::<i32>::new(decoded.capacity() as u64, spec)),
+                };
+                sb.copy_interleaved_ref(decoded);
+                out.clear();
+                out.extend_from_slice(sb.samples());
+                return Ok(true);
+            },
+        }
+    }
+}
+
 /// Split one image into tracks next to it. Calls `progress(done, total)`.
 /// On failure, already written tracks are removed and the image is untouched.
 pub fn split(image_path: &Path, img: &Image, mut progress: impl FnMut(usize, usize)) -> Result<Vec<PathBuf>, String> {
     let ext = image_path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if !cue::SPLITTABLE_EXTS.contains(&ext.as_str()) {
-        return Err(format!("{} пока не режется (нужен ffmpeg)", ext.to_uppercase()));
+        return Err(format!("{} не режется", ext.to_uppercase()));
     }
     let sheet = cue::read(&img.cue_path).ok_or("не удалось прочитать .cue")?;
     let mut tracks: Vec<&CueTrack> = sheet.tracks.iter().filter(|t| t.file == img.file_index).collect();
     tracks.sort_by_key(|t| t.start_frames);
-
-    let file = File::open(image_path).map_err(|e| e.to_string())?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    hint.with_extension(&ext);
-    let mut probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-        .map_err(|e| format!("не удалось открыть образ: {e}"))?;
 
     let mut album: HashMap<&'static str, String> = HashMap::new();
     if let Some(v) = &sheet.title { album.insert("ALBUM", v.clone()); }
@@ -194,43 +241,71 @@ pub fn split(image_path: &Path, img: &Image, mut progress: impl FnMut(usize, usi
     if let Some(v) = &sheet.date { album.insert("DATE", v.clone()); }
     if let Some(v) = &sheet.genre { album.insert("GENRE", v.clone()); }
     let mut cover = None;
-    for rev in [probed.format.metadata().current().cloned(), probed.metadata.get().and_then(|m| m.current().cloned())]
-        .into_iter()
-        .flatten()
-    {
-        image_tags(&rev, &mut album);
-        if cover.is_none() {
-            cover = rev.visuals().first().map(|v| (v.media_type.clone(), v.data.to_vec()));
-        }
-    }
 
-    let mut format = probed.format;
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .ok_or("в образе нет аудио")?;
-    let params = track.codec_params.clone();
-    let track_id = track.id;
-    let rate = params.sample_rate.ok_or("неизвестная частота")? as usize;
-    // MP4/ALAC may not declare these up front; then they come from the first decoded packet.
-    let mut channels = params.channels.map(|c| c.count()).unwrap_or(0);
-    let mut bits = params.bits_per_sample.map(|b| b as usize).unwrap_or(0);
-    // ALAC in MP4 keeps them in its "magic cookie" (bit depth at byte 5,
-    // channels at byte 9); the decoder outputs left-justified 32-bit samples.
-    if params.codec == symphonia::core::codecs::CODEC_TYPE_ALAC {
-        if let Some(cookie) = params.extra_data.as_deref().filter(|c| c.len() >= 24) {
-            if bits == 0 {
-                bits = cookie[5] as usize;
-            }
-            if channels == 0 {
-                channels = cookie[9] as usize;
+    let (mut src, rate, channels, bits) = if ffmpeg::handles(image_path) {
+        let p = ffmpeg::probe(image_path)?;
+        if p.float {
+            return Err("образ в плавающей точке: во FLAC без потерь не переложить".into());
+        }
+        let bits = p.bits.ok_or("ffmpeg не сообщил разрядность образа")? as usize;
+        for (k, tag) in [("ALBUM", "album"), ("ALBUMARTIST", "album_artist"), ("ALBUMARTIST", "album artist"),
+            ("ARTIST", "artist"), ("DATE", "date"), ("DATE", "year"), ("GENRE", "genre")]
+        {
+            if let Some(v) = p.tags.get(tag) {
+                album.entry(k).or_insert_with(|| v.clone());
             }
         }
-    }
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&params, &DecoderOptions::default())
-        .map_err(|e| e.to_string())?;
+        if p.has_cover {
+            cover = ffmpeg::cover(image_path);
+        }
+        let pcm = ffmpeg::Pcm::spawn(image_path, 0.0, ffmpeg::SampleFormat::S32)?;
+        (Samples::Ff(pcm), p.rate as usize, p.channels, bits)
+    } else {
+        let file = File::open(image_path).map_err(|e| e.to_string())?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = Hint::new();
+        hint.with_extension(&ext);
+        let mut probed = symphonia::default::get_probe()
+            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+            .map_err(|e| format!("не удалось открыть образ: {e}"))?;
+        for rev in [probed.format.metadata().current().cloned(), probed.metadata.get().and_then(|m| m.current().cloned())]
+            .into_iter()
+            .flatten()
+        {
+            image_tags(&rev, &mut album);
+            if cover.is_none() {
+                cover = rev.visuals().first().map(|v| (v.media_type.clone(), v.data.to_vec()));
+            }
+        }
+        let format = probed.format;
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .ok_or("в образе нет аудио")?;
+        let params = track.codec_params.clone();
+        let track_id = track.id;
+        let rate = params.sample_rate.ok_or("неизвестная частота")? as usize;
+        // MP4/ALAC may not declare these up front; then they come from the first decoded packet.
+        let mut channels = params.channels.map(|c| c.count()).unwrap_or(0);
+        let mut bits = params.bits_per_sample.map(|b| b as usize).unwrap_or(0);
+        // ALAC in MP4 keeps them in its "magic cookie" (bit depth at byte 5,
+        // channels at byte 9); the decoder outputs left-justified 32-bit samples.
+        if params.codec == symphonia::core::codecs::CODEC_TYPE_ALAC {
+            if let Some(cookie) = params.extra_data.as_deref().filter(|c| c.len() >= 24) {
+                if bits == 0 {
+                    bits = cookie[5] as usize;
+                }
+                if channels == 0 {
+                    channels = cookie[9] as usize;
+                }
+            }
+        }
+        let decoder = symphonia::default::get_codecs()
+            .make(&params, &DecoderOptions::default())
+            .map_err(|e| e.to_string())?;
+        (Samples::Sym { format, decoder, track_id, sbuf: None }, rate, channels, bits)
+    };
 
     // Track boundaries in sample frames.
     let starts: Vec<u64> = tracks.iter().map(|t| t.start_frames * rate as u64 / 75).collect();
@@ -252,40 +327,15 @@ pub fn split(image_path: &Path, img: &Image, mut progress: impl FnMut(usize, usi
         let mut cur = 0usize; // track being collected
         let mut pos: u64 = 0; // absolute frame position of the next decoded sample
         let mut buf: Vec<i32> = Vec::new();
-        let mut sbuf: Option<SampleBuffer<i32>> = None;
+        let mut chunk: Vec<i32> = Vec::new();
         progress(0, n);
-        loop {
-            let packet = match format.next_packet() {
-                Ok(p) => p,
-                Err(SymErr::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(format!("ошибка чтения образа: {e}")),
-            };
-            if packet.track_id() != track_id {
-                continue;
-            }
-            let decoded = decoder.decode(&packet).map_err(|e| format!("ошибка декодирования: {e}"))?;
-            let spec = *decoded.spec();
-            if w.channels == 0 {
-                w.channels = spec.channels.count();
-            }
-            if w.bits == 0 {
-                w.bits = match &decoded {
-                    AudioBufferRef::U8(_) | AudioBufferRef::S8(_) => 8,
-                    AudioBufferRef::U16(_) | AudioBufferRef::S16(_) => 16,
-                    AudioBufferRef::U24(_) | AudioBufferRef::S24(_) => 24,
-                    AudioBufferRef::U32(_) | AudioBufferRef::S32(_) => 32,
-                    _ => return Err("образ в плавающей точке: не lossless-формат".into()),
-                };
+        while src.next(&mut chunk, &mut w.channels, &mut w.bits)? {
+            if w.bits > 24 {
+                return Err(format!("{}-битный образ: FLAC-кодировщик берёт максимум 24 бита", w.bits));
             }
             let shift = 32 - w.bits as u32;
             let channels = w.channels;
-            let need = decoded.capacity() * spec.channels.count();
-            let sb = match &mut sbuf {
-                Some(b) if b.capacity() >= need => b,
-                _ => sbuf.insert(SampleBuffer::<i32>::new(decoded.capacity() as u64, spec)),
-            };
-            sb.copy_interleaved_ref(decoded);
-            let mut samples = sb.samples();
+            let mut samples = &chunk[..];
             while !samples.is_empty() {
                 let frames = (samples.len() / channels) as u64;
                 // Before track 1 (hidden pregap): skip.
@@ -318,6 +368,7 @@ pub fn split(image_path: &Path, img: &Image, mut progress: impl FnMut(usize, usi
         }
         Ok(())
     })();
+    drop(src); // stops ffmpeg if we bailed out early
 
     if let Err(e) = result {
         for p in &w.written {

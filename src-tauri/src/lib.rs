@@ -1,6 +1,7 @@
 mod audio;
 mod config;
 mod cue;
+mod ffmpeg;
 mod library;
 mod split;
 
@@ -51,6 +52,12 @@ fn register_hotkeys(app: &AppHandle, cfg: &Config) -> Vec<String> {
         }
     }
     errors
+}
+
+/// Where ffmpeg was found (for APE/WavPack), or how to install it.
+#[tauri::command]
+fn ffmpeg_status() -> (Option<String>, String) {
+    (ffmpeg::locate().map(|p| p.display().to_string()), ffmpeg::install_hint().to_string())
 }
 
 #[tauri::command]
@@ -207,7 +214,9 @@ async fn split_all(app: AppHandle) -> Result<SplitSummary, String> {
             let others: Vec<PathBuf> = roots.iter().filter(|r| **r != root).cloned().collect();
             for (path, img) in library::images(&root, &others) {
                 let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                if cue::SPLITTABLE_EXTS.contains(&ext.as_str()) {
+                if cue::SPLITTABLE_EXTS.contains(&ext.as_str())
+                    && (!ffmpeg::handles(&path) || ffmpeg::locate().is_some())
+                {
                     todo.push((kind, path, img));
                 } else {
                     unsupported += 1;
@@ -301,6 +310,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
+            ffmpeg_status,
             save_config,
             pick_folder,
             scan_all,

@@ -122,8 +122,8 @@ pub fn read(path: &Path) -> Option<Cue> {
 }
 
 pub const IMAGE_EXTS: &[&str] = &["flac", "ape", "wv", "wav", "m4a", "aif", "aiff", "tta"];
-/// Images we can decode losslessly ourselves; the rest needs ffmpeg (not yet).
-pub const SPLITTABLE_EXTS: &[&str] = &["flac", "wav", "m4a", "aif", "aiff"];
+/// Images we can split: decoded by symphonia, or by ffmpeg for APE/WavPack.
+pub const SPLITTABLE_EXTS: &[&str] = &["flac", "wav", "m4a", "aif", "aiff", "ape", "wv"];
 
 /// The actual file a FILE entry points to. Rippers often write `album.wav`
 /// even though the image was later compressed to `album.flac`.
