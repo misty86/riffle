@@ -400,3 +400,31 @@ kbd {
 .seg button.on { background: var(--surface-2); color: var(--text); box-shadow: 0 1px 3px var(--shadow); }
 .ff-hint { display: inline-block; margin-top: 4px; }
 .ff-hint.missing { color: var(--warn); user-select: text; -webkit-user-select: text; }
+
+/* ---------- updates ---------- */
+.update-bar {
+  display: flex; align-items: center; gap: 8px; margin-right: 6px; padding: 3px 3px 3px 12px;
+  border-radius: 10px; border: 1px solid rgb(var(--fav-rgb) / 0.4); background: rgb(var(--fav-rgb) / 0.08);
+  font-size: 13px; white-space: nowrap;
+}
+.update-bar.hidden { display: none; }
+.update-bar button {
+  background: rgb(var(--tint) / 0.08); border: none; border-radius: 8px; padding: 5px 10px; font-size: 13px; white-space: nowrap;
+}
+.update-bar button:hover { background: rgb(var(--tint) / 0.16); }
+.update-bar .ub-go { background: var(--fav); color: #fff; font-weight: 600; }
+.update-bar .ub-go:hover { background: var(--fav); filter: brightness(1.08); }
+@media (max-width: 1100px) {
+  .update-bar { padding-left: 3px; }
+  .update-bar .ub-text { display: none; }
+}
+.update-row {
+  display: flex; align-items: center; gap: 16px; margin: 4px 0 16px;
+  padding: 12px 14px; border-radius: 12px; background: var(--well); font-size: 14px;
+}
+.update-row > div { flex: 1; }
+.update-row small { color: var(--muted); font-size: 12px; user-select: text; -webkit-user-select: text; }
+.update-row button {
+  padding: 9px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); white-space: nowrap;
+}
+.update-row button:disabled { opacity: 0.5; cursor: default; }

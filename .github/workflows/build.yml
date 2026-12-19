@@ -1,12 +1,16 @@
-name: build
+name: release
 
-# Builds installers for Windows (.msi / .exe) and macOS (universal .dmg).
-# Runs on version tags (git tag v0.1.0 && git push --tags) or manually from the Actions tab.
-# Not on every push: macOS minutes count 10x on private repos.
+# Bump the version in src-tauri/tauri.conf.json and src-tauri/Cargo.toml, then:
+#   git tag v0.1.3 && git push origin main v0.1.3
+# Builds Windows (.exe / .msi) and universal macOS (.dmg) installers, signs the
+# update packages with the TAURI_SIGNING_PRIVATE_KEY secret and publishes them
+# as a GitHub release together with latest.json, which the app checks for updates.
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -17,11 +21,9 @@ jobs:
           - os: windows-latest
             targets: ""
             args: ""
-            bundle: src-tauri/target/release/bundle
           - os: macos-latest
             targets: aarch64-apple-darwin,x86_64-apple-darwin
             args: --target universal-apple-darwin
-            bundle: src-tauri/target/universal-apple-darwin/release/bundle
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -34,22 +36,30 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Install tauri-cli
-        run: cargo install tauri-cli --version "^2" --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The npm package ships a prebuilt CLI: seconds instead of compiling it.
+      - name: Install Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
 
       - name: Tests
         working-directory: src-tauri
         run: cargo test
 
-      - name: Build
-        working-directory: src-tauri
-        run: cargo tauri build ${{ matrix.args }}
-
-      - uses: actions/upload-artifact@v4
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          name: riffle-${{ matrix.os }}
-          path: |
-            ${{ matrix.bundle }}/msi/*.msi
-            ${{ matrix.bundle }}/nsis/*.exe
-            ${{ matrix.bundle }}/dmg/*.dmg
-          if-no-files-found: error
+          tauriScript: tauri
+          args: ${{ matrix.args }}
+          tagName: ${{ github.ref_name }}
+          releaseName: Riffle __VERSION__
+          releaseBody: Установщики для Windows и macOS.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true

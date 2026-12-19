@@ -4,6 +4,7 @@ mod cue;
 mod ffmpeg;
 mod library;
 mod split;
+mod update;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -288,6 +289,7 @@ fn status(state: State<'_, AppState>) -> Status {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -309,6 +311,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            update::check_update,
+            update::install_update,
             get_config,
             ffmpeg_status,
             save_config,
