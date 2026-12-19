@@ -1,6 +1,6 @@
 [package]
 name = "riffle"
-version = "0.1.0"
+version = "0.1.1"
 description = "Swipe-sorting lossless music player"
 edition = "2021"
 

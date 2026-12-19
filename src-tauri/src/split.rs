@@ -100,16 +100,101 @@ fn with_tags(flac: &[u8], tags: &[(&str, String)]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// flacenc accepts at most 96 kHz, while FLAC itself goes up to 655350 Hz.
+const FLACENC_MAX_RATE: usize = 96_000;
+
 fn encode_flac(samples: &[i32], channels: usize, bits: usize, rate: usize) -> Result<Vec<u8>, String> {
     let config = flacenc::config::Encoder::default()
         .into_verified()
         .map_err(|e| format!("{e:?}"))?;
-    let source = flacenc::source::MemSource::from_samples(samples, channels, bits, rate);
+    // Above 96 kHz encode with 96 kHz as a stand-in (the rate doesn't affect
+    // the compressed samples), then write the real rate into the headers.
+    let high = rate > FLACENC_MAX_RATE;
+    let enc_rate = if high { FLACENC_MAX_RATE } else { rate };
+    let source = flacenc::source::MemSource::from_samples(samples, channels, bits, enc_rate);
     let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
         .map_err(|e| format!("ошибка кодирования FLAC: {e:?}"))?;
     let mut sink = flacenc::bitsink::ByteSink::new();
     stream.write(&mut sink).map_err(|e| format!("{e:?}"))?;
-    Ok(sink.as_slice().to_vec())
+    let mut flac = sink.as_slice().to_vec();
+    if high {
+        let mut frame_lens = Vec::with_capacity(stream.frame_count());
+        for i in 0..stream.frame_count() {
+            let mut fs = flacenc::bitsink::ByteSink::new();
+            stream.frame(i).unwrap().write(&mut fs).map_err(|e| format!("{e:?}"))?;
+            frame_lens.push(fs.as_slice().len());
+        }
+        set_sample_rate(&mut flac, &frame_lens, rate as u32)?;
+    }
+    Ok(flac)
+}
+
+fn crc8(data: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &b in data {
+        crc ^= b;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 { (crc << 1) ^ 0x07 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+fn crc16(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &b in data {
+        crc ^= (b as u16) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x8005 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+/// Rewrite the sample rate of a FLAC stream encoded with a stand-in 96 kHz:
+/// STREAMINFO's 20-bit field and every frame header's rate code (96 kHz has
+/// a 4-bit code with no extra bytes; 176.4/192 kHz have their own, any other
+/// rate uses "see STREAMINFO"), with both frame CRCs recomputed.
+/// `frame_lens` are the byte lengths of the frames, which end the stream.
+fn set_sample_rate(flac: &mut [u8], frame_lens: &[usize], rate: u32) -> Result<(), String> {
+    if flac.get(..4) != Some(b"fLaC") || flac.len() < 42 || flac[4] & 0x7f != 0 || rate >= 1 << 20 {
+        return Err("битый FLAC".into());
+    }
+    // STREAMINFO data starts at 8; the rate is the 20 bits from byte 18.
+    flac[18] = (rate >> 12) as u8;
+    flac[19] = (rate >> 4) as u8;
+    flac[20] = (flac[20] & 0x0f) | (((rate & 0x0f) as u8) << 4);
+
+    let code = match rate {
+        176_400 => 0b0010,
+        192_000 => 0b0011,
+        _ => 0b0000,
+    };
+    let total: usize = frame_lens.iter().sum();
+    let mut pos = flac.len().checked_sub(total).ok_or("битый FLAC")?;
+    for &len in frame_lens {
+        let f = &mut flac[pos..pos + len];
+        if len < 8 || f[0] != 0xff || f[1] & 0xfe != 0xf8 || f[2] & 0x0f != 0b1011 {
+            return Err("неожиданный заголовок фрейма FLAC".into());
+        }
+        f[2] = (f[2] & 0xf0) | code;
+        // Header: 4 bytes, the UTF-8-style frame number, optional block size bytes, then CRC-8.
+        let n = match f[4].leading_ones() {
+            0 => 1,
+            k @ 2..=7 => k as usize,
+            _ => return Err("неожиданный заголовок фрейма FLAC".into()),
+        };
+        let crc_at = 4 + n + match f[2] >> 4 {
+            0b0110 => 1,
+            0b0111 => 2,
+            _ => 0,
+        };
+        f[crc_at] = crc8(&f[..crc_at]);
+        let c = crc16(&f[..len - 2]).to_be_bytes();
+        f[len - 2..].copy_from_slice(&c);
+        pos += len;
+    }
+    Ok(())
 }
 
 fn image_tags(rev: &MetadataRevision, into: &mut HashMap<&'static str, String>) {
@@ -553,6 +638,41 @@ mod tests {
             out.extend(sb.samples().iter().map(|s| s >> 16));
         }
         (out, tags)
+    }
+
+    #[test]
+    fn encodes_rates_above_96k() {
+        let dir = std::env::temp_dir().join(format!("riffle-hirate-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut x: u32 = 777;
+        // 24-bit stereo noise, about 0.3 s: several frames plus a short last one.
+        let samples: Vec<i32> = (0..192_000 * 2 / 3)
+            .map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (x as i32) >> 8
+            })
+            .collect();
+        for rate in [48_000u32, 192_000, 176_400, 384_000] {
+            let path = dir.join(format!("{rate}.flac"));
+            fs::write(&path, with_tags(&encode_flac(&samples, 2, 24, rate as usize).unwrap(), &[]).unwrap()).unwrap();
+            let mss = MediaSourceStream::new(Box::new(File::open(&path).unwrap()), Default::default());
+            let mut p = symphonia::default::get_probe()
+                .format(&Hint::new(), mss, &FormatOptions::default(), &MetadataOptions::default())
+                .unwrap();
+            let params = p.format.default_track().unwrap().codec_params.clone();
+            assert_eq!(params.sample_rate, Some(rate));
+            let mut dec = symphonia::default::get_codecs().make(&params, &DecoderOptions::default()).unwrap();
+            let mut out = Vec::new();
+            while let Ok(pkt) = p.format.next_packet() {
+                let d = dec.decode(&pkt).unwrap();
+                assert_eq!(d.spec().rate, rate);
+                let mut sb = SampleBuffer::<i32>::new(d.capacity() as u64, *d.spec());
+                sb.copy_interleaved_ref(d);
+                out.extend(sb.samples().iter().map(|s| s >> 8));
+            }
+            assert_eq!(out, samples, "{rate}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
