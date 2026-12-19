@@ -311,6 +311,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            audio::viz::viz_enable,
+            audio::viz::viz_frame,
             update::check_update,
             update::install_update,
             get_config,

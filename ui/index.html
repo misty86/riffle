@@ -61,13 +61,6 @@
           <button id="split-btn" class="split-btn hidden" title="Разрезать альбом на отдельные FLAC по .cue (X)"></button>
         </div>
       </div>
-
-      <div class="actions">
-        <button id="act-trash" class="act trash" title="В мусор (←)"><span>←</span>Мусор</button>
-        <button id="act-skip" class="act skip" title="Следующий без сортировки (↓)"><span>↓</span>Пропуск</button>
-        <button id="act-inbox" class="act inbox" title="Вернуть во входящие (Backspace)"><span>⌫</span>Во входящие</button>
-        <button id="act-fav" class="act fav" title="В избранное (→)">Избранное<span>→</span></button>
-      </div>
     </section>
   </main>
 
@@ -137,6 +130,17 @@
         </div>
       </div>
 
+      <div class="theme-row viz-row">
+        <span><b>Светомузыка</b><br /><small>Фон в такт играющему треку · <kbd>V</kbd></small></span>
+        <div id="viz-seg" class="seg">
+          <button data-viz="off">Выкл</button>
+          <button data-viz="breath">Дыхание</button>
+          <button data-viz="aurora">Сияние</button>
+          <button data-viz="spectrum">Спектр</button>
+        </div>
+      </div>
+      <label class="viz-int"><span>Яркость эффекта</span><input id="viz-intensity" type="range" min="10" max="100" step="5" value="60" /></label>
+
       <label class="check">
         <input id="cfg-hk-enabled" type="checkbox" />
         <span>
@@ -164,6 +168,7 @@
         <div><kbd>Enter</kbd> / двойной клик: играть показанный</div>
         <div><kbd>P</kbd> вернуться к играющему</div>
         <div><kbd>T</kbd> светлая / тёмная тема</div>
+        <div><kbd>V</kbd> светомузыка: следующий вид</div>
         <div><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> перемотка ±10 с</div>
         <div><kbd>Z</kbd> отменить перенос</div>
         <div><kbd>X</kbd> разрезать альбом по .cue</div>
@@ -178,6 +183,7 @@
   </div>
 
   <script src="app.js"></script>
+  <script src="viz.js"></script>
   <script src="update.js"></script>
 </body>
 </html>

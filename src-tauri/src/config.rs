@@ -21,6 +21,10 @@ pub struct Config {
     pub hotkeys: BTreeMap<String, String>,
     /// "system", "dark" or "light".
     pub theme: String,
+    /// Light show: "off", "breath", "aurora", "spectrum" or "ripples".
+    pub viz: String,
+    /// Light show strength, 0.1..1.
+    pub viz_intensity: f32,
 }
 
 fn default_hotkeys() -> BTreeMap<String, String> {
@@ -48,6 +52,8 @@ impl Default for Config {
             hotkeys_enabled: true,
             hotkeys: default_hotkeys(),
             theme: "system".into(),
+            viz: "breath".into(),
+            viz_intensity: 0.6,
         }
     }
 }

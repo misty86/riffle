@@ -49,7 +49,6 @@ const el = {
     trash: document.querySelector('.stamp-trash'),
     inbox: document.querySelector('.stamp-inbox'),
   },
-  acts: { fav: $('act-fav'), trash: $('act-trash'), inbox: $('act-inbox') },
 };
 
 // ---------- helpers ----------
@@ -113,7 +112,6 @@ function renderCounts() {
 function renderTabs() {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === S.tab));
   document.documentElement.style.setProperty('--accent', `var(--${S.tab})`);
-  for (const k of KINDS) el.acts[k].classList.toggle('hidden', k === S.tab);
 }
 
 function renderList() {
@@ -827,6 +825,15 @@ function closeSettings() {
   applyTheme(S.cfg.theme); // drop an unsaved theme preview
 }
 
+// A click on the dimmed area around the box closes settings, like Esc. Both ends of
+// the click must land outside, so dragging a slider out of the box does not count.
+let downOnOverlay = false;
+el.settings.addEventListener('mousedown', (e) => { downOnOverlay = e.target === el.settings; });
+el.settings.addEventListener('click', (e) => {
+  if (downOnOverlay && e.target === el.settings) closeSettings();
+  downOnOverlay = false;
+});
+
 function sibling(path, name) {
   const sep = path.includes('\\') ? '\\' : '/';
   const trimmed = path.replace(/[\\/]+$/, '');
@@ -930,10 +937,6 @@ el.search.addEventListener('input', () => {
   if (!S.cur) showCard({ play: false, animate: false });
 });
 
-el.acts.fav.addEventListener('click', () => sortTo('fav'));
-el.acts.trash.addEventListener('click', () => sortTo('trash'));
-el.acts.inbox.addEventListener('click', () => sortTo('inbox'));
-$('act-skip').addEventListener('click', () => step(1));
 $('btn-next').addEventListener('click', () => step(1));
 $('btn-prev').addEventListener('click', () => step(-1));
 el.play.addEventListener('click', togglePlay);
@@ -987,6 +990,7 @@ document.addEventListener('keydown', (e) => {
     case 'Enter': case 'NumpadEnter': playCurrent(); break;
     case 'KeyP': focusPlaying(); break;
     case 'KeyT': toggleTheme(); break;
+    case 'KeyV': cycleViz(); break;
     case 'KeyR': rescan(); break;
     case 'Digit1': switchTab('inbox'); break;
     case 'Digit2': switchTab('fav'); break;
@@ -1028,6 +1032,28 @@ async function saveTheme(pref) {
 }
 
 // Quick toggle: flips what's on screen and pins it.
+async function saveViz(mode, intensity = Viz.intensity) {
+  Viz.apply(mode, intensity);
+  const cfg = { ...S.cfg, viz: Viz.mode, viz_intensity: Viz.intensity };
+  try {
+    reportHotkeyErrors(await invoke('save_config', { cfg }));
+    S.cfg = cfg;
+  } catch (e) {
+    toast(errText(e), { error: true });
+  }
+}
+
+function cycleViz() {
+  const m = Viz.next();
+  saveViz(m);
+  toast(`Светомузыка: ${Viz.NAMES[m]}`, { ms: 1800 });
+}
+document.querySelectorAll('#viz-seg button').forEach((b) =>
+  b.addEventListener('click', () => saveViz(b.dataset.viz))
+);
+$('viz-intensity').addEventListener('input', (e) => Viz.apply(undefined, e.target.value / 100));
+$('viz-intensity').addEventListener('change', (e) => saveViz(Viz.mode, e.target.value / 100));
+
 function toggleTheme() {
   saveTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
 }
@@ -1040,6 +1066,7 @@ document.querySelectorAll('#theme-seg button').forEach((b) =>
 (async function init() {
   S.cfg = await invoke('get_config');
   applyTheme(S.cfg.theme);
+  Viz.apply(S.cfg.viz, S.cfg.viz_intensity);
   setPlayIcon(el.play, false);
   setPlayIcon($('card-play'), false);
   el.volume.value = Math.round(S.cfg.volume * 100);

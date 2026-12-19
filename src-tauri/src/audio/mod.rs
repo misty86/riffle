@@ -8,6 +8,7 @@
 
 mod decode;
 mod out_cpal;
+pub mod viz;
 #[cfg(windows)]
 mod out_wasapi;
 
@@ -121,6 +122,7 @@ impl Feeder {
         let got = self.cons.pop_partial_slice(out).0.len();
         out[got..].fill(0.0);
         if got > 0 {
+            viz::push(&out[..got], self.channels);
             let vol = self.shared.volume();
             if vol != 1.0 {
                 out[..got].iter_mut().for_each(|s| *s *= vol);
@@ -415,6 +417,7 @@ fn start_session(
     let cap = (out_rate as usize * out_ch / 2).max(8192) / out_ch * out_ch;
     let (prod, cons) = RingBuffer::<f32>::new(cap);
     let feeder = Feeder { cons, shared: shared.clone(), ack: 0, channels: out_ch };
+    viz::set_rate(out_rate);
 
     let (output, output_desc, native) = match cpal_pick {
         #[cfg(windows)]

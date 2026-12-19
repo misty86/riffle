@@ -19,7 +19,7 @@
   --shadow: rgba(0, 0, 0, 0.45);
   --scrim: rgba(0, 0, 0, 0.55);
   --backdrop-filter: blur(70px) saturate(1.4) brightness(0.45);
-  --backdrop-opacity: 1;
+  --backdrop-opacity: 0.55;
   --radius: 14px;
   font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   color-scheme: dark;
@@ -68,6 +68,9 @@ html, body {
 body {
   display: grid;
   grid-template-rows: auto 1fr auto;
+  /* The colour lives on html only: a body background would cover the
+     backdrop and the light show, which sit at z-index -1. */
+  background: transparent;
 }
 
 button { font: inherit; color: inherit; cursor: pointer; }
@@ -162,9 +165,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 .card {
   position: relative;
-  /* Shrinks with window height too, so cover + text + buttons always fit;
+  /* Shrinks with window height too, so cover + text always fit;
      grows (with its text) on tall screens. */
-  width: min(600px, 80%, calc(100vh - 360px - var(--split-room, 0px) - max(0px, (100vh - 800px) * 0.15)));
+  width: min(600px, 80%, calc(100vh - 280px - var(--split-room, 0px) - max(0px, (100vh - 800px) * 0.15)));
   min-width: 240px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -249,20 +252,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .stamp-fav { left: 30px; color: var(--fav); transform: rotate(-12deg); }
 .stamp-trash { right: 30px; color: var(--trash); transform: rotate(12deg); }
 .stamp-inbox { left: 50%; top: 40%; color: var(--inbox); transform: translateX(-50%); }
-
-.actions { display: flex; gap: 10px; }
-.act {
-  display: flex; align-items: center; gap: 8px;
-  padding: clamp(10px, 1.3vh, 14px) clamp(18px, 2.3vh, 26px); font-size: clamp(16px, 1.9vh, 19px); border-radius: 12px;
-  background: var(--surface); border: 1px solid var(--line);
-  backdrop-filter: blur(16px); transition: all 0.15s;
-}
-.act span { font-weight: 700; opacity: 0.7; }
-.act.trash:hover { border-color: var(--trash); color: var(--trash); }
-.act.fav:hover { border-color: var(--fav); color: var(--fav); }
-.act.inbox:hover { border-color: var(--inbox); color: var(--inbox); }
-.act.skip:hover { border-color: rgb(var(--tint) / 0.3); }
-.act.hidden { display: none; }
 
 .empty { text-align: center; color: var(--muted); }
 .empty-icon { font-size: 64px; opacity: 0.3; }
@@ -428,3 +417,17 @@ kbd {
   padding: 9px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); white-space: nowrap;
 }
 .update-row button:disabled { opacity: 0.5; cursor: default; }
+
+/* ---------- light show ---------- */
+#viz {
+  position: fixed; inset: 0; width: 100vw; height: 100vh;
+  pointer-events: none; z-index: -1;
+}
+.viz-row small { color: var(--muted); font-size: 12px; }
+.viz-row kbd { font-size: 11px; }
+.viz-int {
+  display: flex; align-items: center; justify-content: flex-end; gap: 12px;
+  margin: -6px 0 16px; font-size: 13px; color: var(--muted);
+}
+.viz-int input { width: 220px; }
+.viz-int input:disabled { opacity: 0.4; }
