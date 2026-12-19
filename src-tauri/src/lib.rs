@@ -2,12 +2,14 @@
 mod config;
 mod library;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use audio::{Player, Status};
 use config::Config;
@@ -16,6 +18,42 @@ struct AppState {
     cfg: Mutex<Config>,
     cfg_path: PathBuf,
     player: Player,
+    /// Registered global shortcut id -> action name.
+    hotkeys: Mutex<HashMap<u32, String>>,
+}
+
+/// (Re)register the global shortcuts from the config. Returns problems
+/// (bad syntax, combination taken by another app) for the UI to show.
+fn register_hotkeys(app: &AppHandle, cfg: &Config) -> Vec<String> {
+    let state = app.state::<AppState>();
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let mut map = state.hotkeys.lock().unwrap();
+    map.clear();
+    if !cfg.hotkeys_enabled {
+        return Vec::new();
+    }
+    let mut errors = Vec::new();
+    for (action, accel) in &cfg.hotkeys {
+        if accel.trim().is_empty() {
+            continue;
+        }
+        match accel.parse::<Shortcut>() {
+            Ok(sc) => match gs.register(sc) {
+                Ok(()) => {
+                    map.insert(sc.id(), action.clone());
+                }
+                Err(e) => errors.push(format!("{accel} занят: {e}")),
+            },
+            Err(e) => errors.push(format!("{accel}: {e}")),
+        }
+    }
+    errors
+}
+
+#[tauri::command]
+fn apply_hotkeys(app: AppHandle, state: State<'_, AppState>) -> Vec<String> {
+    register_hotkeys(&app, &state.cfg())
 }
 
 impl AppState {
@@ -42,12 +80,12 @@ fn get_config(state: State<'_, AppState>) -> Config {
 }
 
 #[tauri::command]
-fn save_config(state: State<'_, AppState>, cfg: Config) -> Result<(), String> {
+fn save_config(app: AppHandle, state: State<'_, AppState>, cfg: Config) -> Result<Vec<String>, String> {
     cfg.save(&state.cfg_path)?;
     state.player.set_exclusive(cfg.exclusive);
     state.player.set_volume(cfg.volume);
-    *state.cfg.lock().unwrap() = cfg;
-    Ok(())
+    *state.cfg.lock().unwrap() = cfg.clone();
+    Ok(register_hotkeys(&app, &cfg))
 }
 
 #[tauri::command]
@@ -133,11 +171,24 @@ fn status(state: State<'_, AppState>) -> Status {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    let action = app.state::<AppState>().hotkeys.lock().unwrap().get(&shortcut.id()).cloned();
+                    if let Some(action) = action {
+                        let _ = app.emit("global-action", action);
+                    }
+                })
+                .build(),
+        )
         .setup(|app| {
             let cfg_path = app.path().app_config_dir()?.join("config.json");
             let cfg = Config::load(&cfg_path);
             let player = Player::new(cfg.exclusive, cfg.volume);
-            app.manage(AppState { cfg: Mutex::new(cfg), cfg_path, player });
+            app.manage(AppState { cfg: Mutex::new(cfg), cfg_path, player, hotkeys: Mutex::new(HashMap::new()) });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -153,7 +204,8 @@ pub fn run() {
             seek,
             set_volume,
             set_exclusive,
-            status
+            status,
+            apply_hotkeys
         ])
         .run(tauri::generate_context!())
         .expect("error while running Riffle");

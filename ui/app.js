@@ -468,10 +468,129 @@ function fillSettings() {
   $('cfg-trash').value = S.cfg.trash;
   $('cfg-exclusive').checked = S.cfg.exclusive;
   $('cfg-autoplay').checked = S.cfg.autoplay;
-  const mac = navigator.userAgent.includes('Mac');
-  $('exclusive-hint').textContent = mac
+  fillHotkeys();
+  $('exclusive-hint').textContent = IS_MAC
     ? 'CoreAudio переключает частоту устройства под файл (44.1 / 96 / 192 кГц…), без ресэмплинга. Громкость должна быть 100%.'
     : 'WASAPI Exclusive: звук идёт на ЦАП как есть, без микшера Windows. Пока играет плеер, другие звуки молчат. Громкость должна быть 100%.';
+}
+
+// ---------- global hotkeys ----------
+
+const IS_MAC = navigator.userAgent.includes('Mac');
+const HK_ACTIONS = [
+  ['fav', 'В избранное'],
+  ['trash', 'В мусор'],
+  ['next', 'Следующий'],
+  ['toggle', 'Пауза'],
+  ['undo', 'Отменить'],
+];
+const MOD_CODES = /^(Control|Alt|Shift|Meta|OS)(Left|Right)?$/;
+
+function prettyAccel(accel) {
+  if (!accel) return '—';
+  const names = IS_MAC
+    ? { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Super: '⌘' }
+    : { Ctrl: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Super: 'Win' };
+  const keys = { ArrowRight: '→', ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓' };
+  return accel
+    .split('+')
+    .map((p) => names[p] || keys[p] || p.replace(/^(Key|Digit)/, ''))
+    .join(IS_MAC ? '' : '+');
+}
+
+function fillHotkeys() {
+  $('cfg-hk-enabled').checked = S.cfg.hotkeys_enabled;
+  const list = $('hk-list');
+  list.classList.toggle('off', !S.cfg.hotkeys_enabled);
+  list.replaceChildren(
+    ...HK_ACTIONS.map(([action, label]) => {
+      const row = document.createElement('div');
+      row.className = 'hk-row';
+      row.innerHTML = '<span></span><input class="hk-input" readonly />';
+      row.children[0].textContent = label;
+      const input = row.children[1];
+      input.dataset.action = action;
+      input.dataset.accel = S.cfg.hotkeys[action] || '';
+      input.value = prettyAccel(input.dataset.accel);
+      input.addEventListener('focus', () => {
+        input.classList.add('rec');
+        input.value = 'Нажми…';
+      });
+      input.addEventListener('blur', () => {
+        input.classList.remove('rec');
+        input.value = prettyAccel(input.dataset.accel);
+      });
+      input.addEventListener('keydown', (e) => {
+        e.preventDefault();
+        e.stopPropagation(); // keep Escape etc. away from the global key handler
+        if (MOD_CODES.test(e.code)) return;
+        const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean);
+        if (!mods.length) {
+          if (e.code === 'Escape') return input.blur();
+          if (e.code === 'Backspace' || e.code === 'Delete') {
+            input.dataset.accel = '';
+            return input.blur();
+          }
+          // Without a modifier only F-keys and media keys: plain letters would break typing everywhere.
+          if (!/^(F\d{1,2}|Media\w+)$/.test(e.code)) {
+            input.value = 'Нужен Ctrl/Alt/Shift';
+            return;
+          }
+        }
+        input.dataset.accel = [...mods, e.code].join('+');
+        input.blur();
+      });
+      return row;
+    })
+  );
+}
+
+$('cfg-hk-enabled').addEventListener('change', (e) => {
+  $('hk-list').classList.toggle('off', !e.target.checked);
+});
+
+/// Make the card show the track that's playing, so a background action hits it.
+async function focusPlaying() {
+  const k = S.status.key;
+  if (!k) return;
+  const i = k.indexOf(':');
+  const kind = k.slice(0, i);
+  const rel = k.slice(i + 1);
+  if (!S.lists[kind] || !S.lists[kind].some((e) => e.rel === rel)) return;
+  const inView = kind === S.tab && view().some((e) => e.rel === rel);
+  if (!inView) {
+    S.tab = kind;
+    S.filter = '';
+    el.search.value = '';
+    renderTabs();
+    renderList();
+  }
+  if (S.cur !== rel) {
+    S.cur = rel;
+    await showCard({ play: false, animate: false });
+  }
+}
+
+async function onGlobalAction(action) {
+  switch (action) {
+    case 'fav':
+    case 'trash':
+      await focusPlaying();
+      return sortTo(action);
+    case 'next':
+      await focusPlaying();
+      return step(1);
+    case 'toggle':
+      return S.status.key ? invoke('toggle') : playCurrent();
+    case 'undo':
+      return undo();
+  }
+}
+
+window.__TAURI__.event.listen('global-action', (e) => onGlobalAction(e.payload));
+
+function reportHotkeyErrors(errors) {
+  if (errors && errors.length) toast(`Хоткеи: ${errors.join('; ')}`, { error: true, ms: 7000 });
 }
 
 function openSettings() {
@@ -513,15 +632,25 @@ $('cfg-save').addEventListener('click', async () => {
     trash: $('cfg-trash').value,
     exclusive: $('cfg-exclusive').checked,
     autoplay: $('cfg-autoplay').checked,
+    hotkeys_enabled: $('cfg-hk-enabled').checked,
+    hotkeys: Object.fromEntries(
+      [...document.querySelectorAll('.hk-input')].map((i) => [i.dataset.action, i.dataset.accel])
+    ),
   };
+  const accels = Object.values(cfg.hotkeys).filter(Boolean);
+  if (new Set(accels).size !== accels.length) {
+    toast('Одно сочетание назначено на два действия', { error: true });
+    return;
+  }
   const paths = [cfg.inbox, cfg.fav, cfg.trash].filter(Boolean);
   if (new Set(paths).size !== paths.length) {
     toast('Три папки должны быть разными', { error: true });
     return;
   }
   try {
-    await invoke('save_config', { cfg });
+    const hkErrors = await invoke('save_config', { cfg });
     S.cfg = cfg;
+    reportHotkeyErrors(hkErrors);
     S.history = [];
     closeSettings();
     await rescan();
@@ -631,6 +760,7 @@ document.addEventListener('keydown', (e) => {
   setFill(el.volume);
   setFill(el.seek);
   await rescan();
+  reportHotkeyErrors(await invoke('apply_hotkeys'));
   if (!S.cfg.inbox) openSettings();
   setInterval(pollStatus, 250);
 })();

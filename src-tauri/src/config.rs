@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -14,6 +15,23 @@ pub struct Config {
     pub exclusive: bool,
     pub autoplay: bool,
     pub volume: f32,
+    /// System-wide shortcuts that work while the window is in the background.
+    pub hotkeys_enabled: bool,
+    /// action ("fav", "trash", "toggle", "next", "undo") -> accelerator, e.g. "Ctrl+Alt+ArrowRight".
+    pub hotkeys: BTreeMap<String, String>,
+}
+
+fn default_hotkeys() -> BTreeMap<String, String> {
+    [
+        ("fav", "Ctrl+Alt+ArrowRight"),
+        ("trash", "Ctrl+Alt+ArrowLeft"),
+        ("next", "Ctrl+Alt+ArrowDown"),
+        ("toggle", "Ctrl+Alt+Space"),
+        ("undo", "Ctrl+Alt+KeyZ"),
+    ]
+    .into_iter()
+    .map(|(a, k)| (a.to_string(), k.to_string()))
+    .collect()
 }
 
 impl Default for Config {
@@ -25,6 +43,8 @@ impl Default for Config {
             exclusive: false,
             autoplay: true,
             volume: 1.0,
+            hotkeys_enabled: true,
+            hotkeys: default_hotkeys(),
         }
     }
 }
