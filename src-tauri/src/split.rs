@@ -139,11 +139,9 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    fn write(&mut self, idx: usize, samples: &[i32]) -> Result<(), String> {
+    /// Title and tags of track `idx`, from the sheet plus the image's own tags.
+    fn meta(&self, idx: usize) -> (String, [(&'static str, String); 9]) {
         let t = self.tracks[idx];
-        if samples.is_empty() {
-            return Err(format!("трек {} пустой: разметка не совпадает с файлом", t.number));
-        }
         let title = t
             .title
             .as_deref()
@@ -161,12 +159,119 @@ impl Writer<'_> {
             ("DATE", self.album.get("DATE").cloned().unwrap_or_default()),
             ("GENRE", self.album.get("GENRE").cloned().unwrap_or_default()),
         ];
+        (title, tags)
+    }
+
+    fn target(&self, idx: usize, title: &str, ext: &str) -> PathBuf {
+        let n = self.tracks[idx].number;
+        library::unique_target(self.dir.join(format!("{n:02} - {}.{ext}", sanitize(title))))
+    }
+
+    fn write(&mut self, idx: usize, samples: &[i32]) -> Result<(), String> {
+        if samples.is_empty() {
+            return Err(format!("трек {} пустой: разметка не совпадает с файлом", self.tracks[idx].number));
+        }
+        let (title, tags) = self.meta(idx);
         let flac = encode_flac(samples, self.channels, self.bits, self.rate)?;
         let bytes = with_tags(&flac, &tags)?;
-        let path = library::unique_target(self.dir.join(format!("{:02} - {}.flac", t.number, sanitize(&title))));
+        let path = self.target(idx, &title, "flac");
         fs::write(&path, bytes).map_err(|e| format!("не удалось записать {}: {e}", path.display()))?;
         self.written.push(path);
         Ok(())
+    }
+}
+
+/// Float images can't go into FLAC losslessly: cut them into WavPack tracks
+/// (lossless float) with ffmpeg. One decode feeds every output; `atrim`
+/// cuts at exact sample positions.
+fn split_wavpack(
+    image: &Path,
+    w: &mut Writer,
+    starts: &[u64],
+    progress: &mut impl FnMut(usize, usize),
+) -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Read};
+    let ff = ffmpeg::locate().ok_or_else(|| ffmpeg::install_hint().to_string())?;
+    let n = w.tracks.len();
+    let mut cmd = ffmpeg::command(&ff);
+    cmd.args(["-v", "error", "-nostdin", "-nostats", "-progress", "pipe:1", "-i"]).arg(image);
+    for i in 0..n {
+        let (title, tags) = w.meta(i);
+        let path = w.target(i, &title, "wv");
+        let trim = match starts.get(i + 1) {
+            Some(end) => format!("atrim=start_sample={}:end_sample={end},asetpts=PTS-STARTPTS", starts[i]),
+            None => format!("atrim=start_sample={},asetpts=PTS-STARTPTS", starts[i]),
+        };
+        cmd.args(["-map", "0:a:0", "-map_metadata", "-1", "-af", &trim, "-c:a", "wavpack"]);
+        // APEv2 tag names, as foobar2000 & co. expect them.
+        for (k, v) in tags.iter().filter(|(_, v)| !v.is_empty()) {
+            let key = match *k {
+                "TITLE" => "Title",
+                "ARTIST" => "Artist",
+                "ALBUMARTIST" => "Album Artist",
+                "ALBUM" => "Album",
+                "TRACKNUMBER" => "Track",
+                "DISCNUMBER" => "Disc",
+                "DATE" => "Year",
+                "GENRE" => "Genre",
+                _ => continue,
+            };
+            let v = if *k == "TRACKNUMBER" { format!("{v}/{}", w.total) } else { v.clone() };
+            cmd.arg("-metadata").arg(format!("{key}={v}"));
+        }
+        cmd.arg(&path);
+        w.written.push(path); // so a failure cleans it up
+    }
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("не удалось запустить ffmpeg: {e}"))?;
+    let err = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = e.read_to_string(&mut s);
+            s
+        })
+    });
+    // -progress reports the output position; count the tracks it has passed.
+    progress(0, n);
+    let mut done = 0;
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<u64>().ok()) else { continue };
+            let frame = starts[0] + us * w.rate as u64 / 1_000_000;
+            let passed = starts[1..].iter().filter(|s| **s <= frame).count();
+            if passed > done {
+                done = passed;
+                progress(done, n);
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
+        let msg = err.and_then(|h| h.join().ok()).unwrap_or_default();
+        return Err(format!("ffmpeg: {}", msg.lines().last().unwrap_or("ошибка кодирования WavPack").trim()));
+    }
+    if let Some(p) = w.written.iter().find(|p| fs::metadata(p).map(|m| m.len() < 64).unwrap_or(true)) {
+        return Err(format!("трек {} пустой: разметка не совпадает с файлом", p.display()));
+    }
+    progress(n, n);
+    Ok(())
+}
+
+/// Art that was only embedded in the image: keep it for the tracks as a folder cover.
+fn save_cover(dir: &Path, cover: Option<(String, Vec<u8>)>) {
+    let Some((mime, data)) = cover else { return };
+    let has_folder_art = fs::read_dir(dir).map(|rd| {
+        rd.filter_map(Result::ok).any(|e| {
+            let x = e.path().extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            ["jpg", "jpeg", "png", "webp"].contains(&x.as_str())
+        })
+    });
+    if matches!(has_folder_art, Ok(false)) {
+        let name = if mime.contains("png") { "cover.png" } else { "cover.jpg" };
+        let _ = fs::write(dir.join(name), data);
     }
 }
 
@@ -244,10 +349,6 @@ pub fn split(image_path: &Path, img: &Image, mut progress: impl FnMut(usize, usi
 
     let (mut src, rate, channels, bits) = if ffmpeg::handles(image_path) {
         let p = ffmpeg::probe(image_path)?;
-        if p.float {
-            return Err("образ в плавающей точке: во FLAC без потерь не переложить".into());
-        }
-        let bits = p.bits.ok_or("ffmpeg не сообщил разрядность образа")? as usize;
         for (k, tag) in [("ALBUM", "album"), ("ALBUMARTIST", "album_artist"), ("ALBUMARTIST", "album artist"),
             ("ARTIST", "artist"), ("DATE", "date"), ("DATE", "year"), ("GENRE", "genre")]
         {
@@ -258,7 +359,32 @@ pub fn split(image_path: &Path, img: &Image, mut progress: impl FnMut(usize, usi
         if p.has_cover {
             cover = ffmpeg::cover(image_path);
         }
-        let pcm = ffmpeg::Pcm::spawn(image_path, 0.0, ffmpeg::SampleFormat::S32)?;
+        if p.float {
+            // FLAC has no float samples: these go to WavPack, still lossless.
+            let dir = image_path.parent().ok_or("нет папки")?;
+            let starts: Vec<u64> = tracks.iter().map(|t| t.start_frames * p.rate as u64 / 75).collect();
+            let mut w = Writer {
+                dir,
+                tracks,
+                album,
+                total: sheet.tracks.len(),
+                disc: sheet.disc.clone().or_else(|| (sheet.files.len() > 1).then(|| (img.file_index + 1).to_string())),
+                channels: p.channels,
+                bits: 32,
+                rate: p.rate as usize,
+                written: Vec::new(),
+            };
+            if let Err(e) = split_wavpack(image_path, &mut w, &starts, &mut progress) {
+                for f in &w.written {
+                    let _ = fs::remove_file(f);
+                }
+                return Err(e);
+            }
+            save_cover(dir, cover);
+            return Ok(w.written);
+        }
+        let bits = p.bits.ok_or("ffmpeg не сообщил разрядность образа")? as usize;
+        let pcm =ffmpeg::Pcm::spawn(image_path, 0.0, ffmpeg::SampleFormat::S32)?;
         (Samples::Ff(pcm), p.rate as usize, p.channels, bits)
     } else {
         let file = File::open(image_path).map_err(|e| e.to_string())?;
@@ -377,19 +503,7 @@ pub fn split(image_path: &Path, img: &Image, mut progress: impl FnMut(usize, usi
         return Err(e);
     }
 
-    // Art that was only embedded in the image: keep it for the tracks as a folder cover.
-    if let Some((mime, data)) = cover {
-        let has_folder_art = fs::read_dir(dir).map(|rd| {
-            rd.filter_map(Result::ok).any(|e| {
-                let x = e.path().extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
-                ["jpg", "jpeg", "png", "webp"].contains(&x.as_str())
-            })
-        });
-        if matches!(has_folder_art, Ok(false)) {
-            let name = if mime.contains("png") { "cover.png" } else { "cover.jpg" };
-            let _ = fs::write(dir.join(name), data);
-        }
-    }
+    save_cover(dir, cover);
     Ok(w.written)
 }
 

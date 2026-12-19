@@ -85,7 +85,7 @@ fn ffprobe() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-fn command(program: &Path) -> Command {
+pub fn command(program: &Path) -> Command {
     let mut c = Command::new(program);
     c.stdin(Stdio::null());
     #[cfg(windows)]
