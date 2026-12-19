@@ -1,0 +1,55 @@
+name: build
+
+# Builds installers for Windows (.msi / .exe) and macOS (universal .dmg).
+# Runs on version tags (git tag v0.1.0 && git push --tags) or manually from the Actions tab.
+# Not on every push: macOS minutes count 10x on private repos.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            targets: ""
+            args: ""
+            bundle: src-tauri/target/release/bundle
+          - os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
+            bundle: src-tauri/target/universal-apple-darwin/release/bundle
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build
+        working-directory: src-tauri
+        run: cargo tauri build ${{ matrix.args }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: riffle-${{ matrix.os }}
+          path: |
+            ${{ matrix.bundle }}/msi/*.msi
+            ${{ matrix.bundle }}/nsis/*.exe
+            ${{ matrix.bundle }}/dmg/*.dmg
+          if-no-files-found: error

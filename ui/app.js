@@ -1,0 +1,624 @@
+'use strict';
+
+const { invoke } = window.__TAURI__.core;
+
+const KINDS = ['inbox', 'fav', 'trash'];
+const LABEL = { inbox: 'Входящие', fav: 'Избранное', trash: 'Мусор' };
+const SWIPE_THRESHOLD = 110;
+const MAX_ROWS = 3000;
+
+const S = {
+  cfg: null,
+  lists: { inbox: [], fav: [], trash: [] },
+  tab: 'inbox',
+  cur: null,          // rel of the selected track in the current tab
+  filter: '',
+  history: [],        // undo stack: { from, to, rel (new path in `to`) }
+  status: {},
+  busy: false,
+  seeking: false,
+  endedKey: null,
+  noticeKey: null,
+  infoToken: 0,
+};
+
+const $ = (id) => document.getElementById(id);
+const el = {
+  list: $('list'), search: $('search'), card: $('card'), empty: $('empty'), emptyText: $('empty-text'),
+  cover: $('cover'), coverWrap: document.querySelector('.cover-wrap'), backdrop: $('backdrop'),
+  title: $('title'), artist: $('artist'), album: $('album'), fmt: $('fmt'), where: $('where'),
+  play: $('btn-play'), seek: $('seek'), pos: $('pos'), dur: $('dur'), volume: $('volume'), out: $('out-badge'),
+  toast: $('toast'), toastText: $('toast-text'), toastUndo: $('toast-undo'),
+  settings: $('settings'),
+  stamps: {
+    fav: document.querySelector('.stamp-fav'),
+    trash: document.querySelector('.stamp-trash'),
+    inbox: document.querySelector('.stamp-inbox'),
+  },
+  acts: { fav: $('act-fav'), trash: $('act-trash'), inbox: $('act-inbox') },
+};
+
+// ---------- helpers ----------
+
+const cmpRel = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase());
+const key = (kind, rel) => `${kind}:${rel}`;
+
+function guess(rel) {
+  const parts = rel.split('/');
+  const file = parts[parts.length - 1];
+  const dot = file.lastIndexOf('.');
+  const ext = dot > 0 ? file.slice(dot + 1).toUpperCase() : '';
+  const base = dot > 0 ? file.slice(0, dot) : file;
+  const title = base.replace(/^\d{1,3}[\s.\-_]+/, '').trim() || base;
+  return {
+    title,
+    artist: parts.length >= 2 ? parts[0] : '',
+    album: parts.length >= 3 ? parts[parts.length - 2] : '',
+    ext,
+    folder: parts.slice(0, -1).join(' / '),
+  };
+}
+
+function fmtTime(s) {
+  if (!isFinite(s) || s < 0) s = 0;
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${String(sec).padStart(2, '0')}`;
+}
+
+function setFill(range) {
+  const pct = ((range.value - range.min) / (range.max - range.min)) * 100;
+  range.style.setProperty('--fill', `${pct}%`);
+}
+
+function view() {
+  const list = S.lists[S.tab];
+  if (!S.filter) return list;
+  const q = S.filter;
+  return list.filter((e) => e.rel.toLowerCase().includes(q));
+}
+
+let toastTimer = null;
+function toast(text, { undo = false, error = false, ms = 3500 } = {}) {
+  el.toastText.textContent = text;
+  el.toastUndo.classList.toggle('hidden', !undo);
+  el.toast.classList.toggle('error', error);
+  el.toast.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.toast.classList.add('hidden'), ms);
+}
+
+const errText = (e) => (typeof e === 'string' ? e : (e && e.message) || String(e));
+
+// ---------- rendering ----------
+
+function renderCounts() {
+  for (const k of KINDS) $(`count-${k}`).textContent = S.lists[k].length;
+}
+
+function renderTabs() {
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === S.tab));
+  document.documentElement.style.setProperty('--accent', `var(--${S.tab})`);
+  for (const k of KINDS) el.acts[k].classList.toggle('hidden', k === S.tab);
+}
+
+function renderList() {
+  const items = view();
+  const frag = document.createDocumentFragment();
+  const n = Math.min(items.length, MAX_ROWS);
+  for (let i = 0; i < n; i++) {
+    const { rel } = items[i];
+    const g = guess(rel);
+    const row = document.createElement('div');
+    row.className = 'row' + (rel === S.cur ? ' current' : '');
+    row.dataset.rel = rel;
+    row.innerHTML = '<div class="r-title"></div><div class="r-ext"></div><div class="r-sub"></div>';
+    row.children[0].textContent = g.title;
+    row.children[1].textContent = g.ext;
+    row.children[2].textContent = [g.artist, g.album].filter(Boolean).join(' — ');
+    frag.appendChild(row);
+  }
+  if (items.length > MAX_ROWS) {
+    const more = document.createElement('div');
+    more.className = 'list-more';
+    more.textContent = `…и ещё ${items.length - MAX_ROWS}. Уточни поиск.`;
+    frag.appendChild(more);
+  }
+  el.list.replaceChildren(frag);
+  scrollToCurrent();
+}
+
+function markCurrentRow() {
+  el.list.querySelectorAll('.row.current').forEach((r) => r.classList.remove('current'));
+  const row = el.list.querySelector(`.row[data-rel="${CSS.escape(S.cur || '')}"]`);
+  if (row) row.classList.add('current');
+  scrollToCurrent();
+}
+
+function scrollToCurrent() {
+  const row = el.list.querySelector('.row.current');
+  if (row) row.scrollIntoView({ block: 'nearest' });
+}
+
+function showCover(src) {
+  if (src) {
+    el.cover.src = src;
+    el.coverWrap.classList.add('has-cover');
+    el.backdrop.style.backgroundImage = `url("${src}")`;
+    el.backdrop.classList.add('on');
+  } else {
+    el.cover.removeAttribute('src');
+    el.coverWrap.classList.remove('has-cover');
+    el.backdrop.classList.remove('on');
+  }
+}
+
+async function showCard({ play = false, animate = true } = {}) {
+  const items = view();
+  if (!S.cur || !items.some((e) => e.rel === S.cur)) S.cur = items.length ? items[0].rel : null;
+  markCurrentRow();
+
+  if (!S.cur) {
+    el.card.classList.add('hidden');
+    el.empty.classList.remove('hidden');
+    el.emptyText.textContent = !S.cfg.inbox
+      ? 'Выбери папки в настройках ⚙'
+      : S.filter ? 'Ничего не найдено' : S.tab === 'inbox' ? 'Всё рассортировано 🎉' : `В папке «${LABEL[S.tab]}» пусто`;
+    showCover(null);
+    return;
+  }
+
+  el.empty.classList.add('hidden');
+  el.card.classList.remove('hidden');
+  if (animate) {
+    el.card.classList.remove('enter');
+    void el.card.offsetWidth;
+    el.card.classList.add('enter');
+  }
+
+  const kind = S.tab;
+  const rel = S.cur;
+  const g = guess(rel);
+  el.title.textContent = g.title;
+  el.artist.textContent = g.artist;
+  el.album.textContent = g.album;
+  el.fmt.textContent = g.ext;
+  el.fmt.className = 'badge';
+  el.where.textContent = g.folder || LABEL[kind];
+  showCover(null);
+
+  if (play) playCurrent();
+
+  const token = ++S.infoToken;
+  try {
+    const info = await invoke('track_info', { kind, rel });
+    if (token !== S.infoToken) return;
+    if (info.title) el.title.textContent = info.title;
+    if (info.artist) el.artist.textContent = info.artist;
+    if (info.album) el.album.textContent = info.album + (info.year ? ` · ${info.year}` : '');
+    let fmt = info.codec;
+    if (info.bits && info.sample_rate) fmt += ` · ${info.bits}/${+(info.sample_rate / 1000).toFixed(1)}`;
+    else if (info.sample_rate) fmt += ` · ${+(info.sample_rate / 1000).toFixed(1)} kHz`;
+    if (!info.playable) {
+      fmt += ' · только сортировка';
+      el.fmt.className = 'badge warn';
+    }
+    el.fmt.textContent = fmt;
+    showCover(info.cover);
+  } catch (_) { /* tags are optional */ }
+}
+
+// ---------- playback ----------
+
+async function playCurrent(start = 0) {
+  if (!S.cur) return;
+  const k = key(S.tab, S.cur);
+  S.endedKey = null;
+  try {
+    await invoke('play', { kind: S.tab, rel: S.cur, start });
+  } catch (e) {
+    toast(errText(e), { error: true, ms: 5000 });
+  }
+  return k;
+}
+
+function isPlayingCurrent() {
+  return S.status.key === key(S.tab, S.cur);
+}
+
+async function togglePlay() {
+  if (!S.cur) return;
+  if (!S.status.key || !isPlayingCurrent()) return playCurrent();
+  await invoke('toggle');
+}
+
+async function seekBy(delta) {
+  if (!S.status.key) return;
+  await invoke('seek', { secs: Math.max(0, (S.status.position || 0) + delta) });
+}
+
+function select(rel, { play } = {}) {
+  S.cur = rel;
+  const wasPlaying = !!S.status.playing;
+  showCard({ play: play ?? (S.cfg.autoplay || wasPlaying) });
+}
+
+function step(dir) {
+  const items = view();
+  if (!items.length) return;
+  const i = items.findIndex((e) => e.rel === S.cur);
+  const j = Math.min(items.length - 1, Math.max(0, i + dir));
+  if (j === i) {
+    el.card.classList.remove('shake');
+    void el.card.offsetWidth;
+    el.card.classList.add('shake');
+    return;
+  }
+  select(items[j].rel);
+}
+
+async function pollStatus() {
+  try {
+    const st = await invoke('status');
+    S.status = st;
+    el.play.textContent = st.playing ? '❚❚' : '▶';
+    const dur = st.duration || 0;
+    el.dur.textContent = fmtTime(dur);
+    if (!S.seeking) {
+      el.pos.textContent = fmtTime(st.position);
+      el.seek.value = dur > 0 ? Math.round((st.position / dur) * 1000) : 0;
+      setFill(el.seek);
+    }
+    renderOutBadge();
+
+    if (st.notice && st.key && S.noticeKey !== st.key) {
+      S.noticeKey = st.key;
+      toast(st.notice, { error: true, ms: 6000 });
+    }
+    if (st.error && S.noticeKey !== 'err:' + st.key) {
+      S.noticeKey = 'err:' + st.key;
+      toast(st.error, { error: true, ms: 6000 });
+    }
+    // Track finished: move on to the next card (no sorting).
+    if (st.ended && st.key && st.key !== S.endedKey) {
+      S.endedKey = st.key;
+      if (st.key === key(S.tab, S.cur)) {
+        const items = view();
+        const i = items.findIndex((e) => e.rel === S.cur);
+        if (i >= 0 && i < items.length - 1) select(items[i + 1].rel, { play: true });
+      }
+    }
+  } catch (_) { /* ignore */ }
+}
+
+function renderOutBadge() {
+  const st = S.status;
+  if (st.key && st.output) {
+    el.out.textContent = st.bit_perfect ? `● Bit-perfect · ${st.source}` : st.output;
+    el.out.title = `${st.output}\nИсточник: ${st.source}` +
+      (S.cfg.exclusive && !st.bit_perfect && S.cfg.volume < 1 ? '\nДля bit-perfect громкость должна быть 100%' : '') +
+      '\n\nНажми, чтобы переключить режим (E)';
+  } else {
+    el.out.textContent = S.cfg.exclusive ? 'Bit-perfect: вкл' : 'Общий режим';
+  }
+  el.out.classList.toggle('bp', !!st.bit_perfect || (!st.key && S.cfg.exclusive));
+}
+
+async function toggleExclusive() {
+  S.cfg.exclusive = !S.cfg.exclusive;
+  await invoke('set_exclusive', { on: S.cfg.exclusive });
+  toast(S.cfg.exclusive ? 'Bit-perfect режим включён' : 'Общий режим вывода');
+  renderOutBadge();
+}
+
+// ---------- sorting ----------
+
+function insertSorted(list, entry) {
+  let lo = 0, hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cmpRel(list[mid].rel, entry.rel) < 0) lo = mid + 1; else hi = mid;
+  }
+  list.splice(lo, 0, entry);
+}
+
+function flyOut(dest) {
+  const w = el.card.offsetWidth;
+  const tr = {
+    fav: `translate(${w * 1.6}px, 40px) rotate(18deg)`,
+    trash: `translate(${-w * 1.6}px, 40px) rotate(-18deg)`,
+    inbox: `translate(0, ${-w * 1.4}px)`,
+  }[dest];
+  el.stamps[dest].style.opacity = 1;
+  el.card.classList.add('anim');
+  el.card.style.transform = tr;
+  el.card.style.opacity = '0';
+  return new Promise((r) => setTimeout(r, 230));
+}
+
+function resetCard() {
+  el.card.classList.remove('anim', 'dragging');
+  el.card.style.transform = '';
+  el.card.style.opacity = '';
+  for (const s of Object.values(el.stamps)) s.style.opacity = 0;
+}
+
+async function sortTo(dest) {
+  if (!S.cur || S.busy) return;
+  if (dest === S.tab) {
+    resetCard();
+    el.card.classList.remove('shake');
+    void el.card.offsetWidth;
+    el.card.classList.add('shake');
+    return;
+  }
+  S.busy = true;
+  const from = S.tab;
+  const rel = S.cur;
+  const g = guess(rel);
+  const title = el.title.textContent || g.title;
+
+  // Pick the card that comes next before the list changes.
+  const items = view();
+  const i = items.findIndex((e) => e.rel === rel);
+  const next = items[i + 1] || items[i - 1] || null;
+
+  try {
+    const [newRel] = await Promise.all([invoke('move_track', { from, rel, to: dest }), flyOut(dest)]);
+    const idx = S.lists[from].findIndex((e) => e.rel === rel);
+    const [entry] = S.lists[from].splice(idx, 1);
+    insertSorted(S.lists[dest], { ...entry, rel: newRel });
+    S.history.push({ from, to: dest, rel: newRel });
+    S.cur = next ? next.rel : null;
+    resetCard();
+    renderCounts();
+    renderList();
+    showCard({ play: S.cfg.autoplay });
+    toast(`${dest === 'fav' ? '♥' : dest === 'trash' ? '🗑' : '↩'} ${title} → ${LABEL[dest]}`, { undo: true });
+  } catch (e) {
+    resetCard();
+    toast(errText(e), { error: true, ms: 5000 });
+  } finally {
+    S.busy = false;
+  }
+}
+
+async function undo() {
+  const h = S.history.pop();
+  if (!h || S.busy) return;
+  S.busy = true;
+  try {
+    const back = await invoke('move_track', { from: h.to, rel: h.rel, to: h.from });
+    const idx = S.lists[h.to].findIndex((e) => e.rel === h.rel);
+    const [entry] = idx >= 0 ? S.lists[h.to].splice(idx, 1) : [{ size: 0 }];
+    insertSorted(S.lists[h.from], { ...entry, rel: back });
+    S.tab = h.from;
+    S.filter = '';
+    el.search.value = '';
+    S.cur = back;
+    renderTabs();
+    renderCounts();
+    renderList();
+    showCard({ play: S.cfg.autoplay });
+    toast(`Отменено: возвращено в «${LABEL[h.from]}»`);
+  } catch (e) {
+    toast(`Не удалось отменить: ${errText(e)}`, { error: true });
+  } finally {
+    S.busy = false;
+  }
+}
+
+// ---------- swipe with mouse / touch ----------
+
+(function setupDrag() {
+  let start = null;
+  el.card.addEventListener('pointerdown', (e) => {
+    if (S.busy || e.button !== 0) return;
+    start = { x: e.clientX, y: e.clientY };
+    try { el.card.setPointerCapture(e.pointerId); } catch (_) { /* synthetic events */ }
+    el.card.classList.add('dragging');
+    el.card.classList.remove('anim', 'enter', 'shake');
+  });
+  el.card.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    el.card.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 18}deg)`;
+    const up = S.tab !== 'inbox' && -dy > Math.abs(dx) ? Math.min(1, -dy / SWIPE_THRESHOLD) : 0;
+    el.stamps.fav.style.opacity = S.tab !== 'fav' && !up ? Math.max(0, Math.min(1, dx / SWIPE_THRESHOLD)) : 0;
+    el.stamps.trash.style.opacity = S.tab !== 'trash' && !up ? Math.max(0, Math.min(1, -dx / SWIPE_THRESHOLD)) : 0;
+    el.stamps.inbox.style.opacity = up;
+  });
+  const end = (e) => {
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    start = null;
+    el.card.classList.remove('dragging');
+    if (S.tab !== 'inbox' && -dy > SWIPE_THRESHOLD && -dy > Math.abs(dx)) return sortTo('inbox');
+    if (dx > SWIPE_THRESHOLD && S.tab !== 'fav') return sortTo('fav');
+    if (dx < -SWIPE_THRESHOLD && S.tab !== 'trash') return sortTo('trash');
+    // Not far enough: spring back.
+    for (const s of Object.values(el.stamps)) s.style.opacity = 0;
+    el.card.classList.add('anim');
+    el.card.style.transform = '';
+    setTimeout(() => el.card.classList.remove('anim'), 300);
+  };
+  el.card.addEventListener('pointerup', end);
+  el.card.addEventListener('pointercancel', end);
+})();
+
+// ---------- settings ----------
+
+function fillSettings() {
+  $('cfg-inbox').value = S.cfg.inbox;
+  $('cfg-fav').value = S.cfg.fav;
+  $('cfg-trash').value = S.cfg.trash;
+  $('cfg-exclusive').checked = S.cfg.exclusive;
+  $('cfg-autoplay').checked = S.cfg.autoplay;
+  const mac = navigator.userAgent.includes('Mac');
+  $('exclusive-hint').textContent = mac
+    ? 'CoreAudio переключает частоту устройства под файл (44.1 / 96 / 192 кГц…), без ресэмплинга. Громкость должна быть 100%.'
+    : 'WASAPI Exclusive: звук идёт на ЦАП как есть, без микшера Windows. Пока играет плеер, другие звуки молчат. Громкость должна быть 100%.';
+}
+
+function openSettings() {
+  fillSettings();
+  el.settings.classList.remove('hidden');
+}
+
+function closeSettings() {
+  el.settings.classList.add('hidden');
+}
+
+function sibling(path, name) {
+  const sep = path.includes('\\') ? '\\' : '/';
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const parent = trimmed.slice(0, trimmed.lastIndexOf(sep));
+  return parent ? parent + sep + name : '';
+}
+
+document.querySelectorAll('[data-pick]').forEach((btn) => {
+  btn.addEventListener('click', async (e) => {
+    e.preventDefault();
+    const which = btn.dataset.pick;
+    const p = await invoke('pick_folder');
+    if (!p) return;
+    $(`cfg-${which}`).value = p;
+    if (which === 'inbox') {
+      if (!$('cfg-fav').value) $('cfg-fav').value = sibling(p, 'Избранное');
+      if (!$('cfg-trash').value) $('cfg-trash').value = sibling(p, 'Мусор');
+    }
+  });
+});
+
+$('cfg-cancel').addEventListener('click', closeSettings);
+$('cfg-save').addEventListener('click', async () => {
+  const cfg = {
+    ...S.cfg,
+    inbox: $('cfg-inbox').value,
+    fav: $('cfg-fav').value,
+    trash: $('cfg-trash').value,
+    exclusive: $('cfg-exclusive').checked,
+    autoplay: $('cfg-autoplay').checked,
+  };
+  const paths = [cfg.inbox, cfg.fav, cfg.trash].filter(Boolean);
+  if (new Set(paths).size !== paths.length) {
+    toast('Три папки должны быть разными', { error: true });
+    return;
+  }
+  try {
+    await invoke('save_config', { cfg });
+    S.cfg = cfg;
+    S.history = [];
+    closeSettings();
+    await rescan();
+  } catch (e) {
+    toast(errText(e), { error: true });
+  }
+});
+
+// ---------- wiring ----------
+
+async function rescan() {
+  try {
+    S.lists = await invoke('scan_all');
+  } catch (e) {
+    toast(errText(e), { error: true });
+  }
+  renderCounts();
+  renderTabs();
+  renderList();
+  showCard({ play: false });
+}
+
+function switchTab(tab) {
+  if (tab === S.tab) return;
+  S.tab = tab;
+  S.cur = null;
+  renderTabs();
+  renderList();
+  showCard({ play: false });
+}
+
+document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)));
+el.list.addEventListener('click', (e) => {
+  const row = e.target.closest('.row');
+  if (row) select(row.dataset.rel, { play: true });
+});
+el.search.addEventListener('input', () => {
+  S.filter = el.search.value.trim().toLowerCase();
+  renderList();
+  showCard({ play: false, animate: false });
+});
+
+el.acts.fav.addEventListener('click', () => sortTo('fav'));
+el.acts.trash.addEventListener('click', () => sortTo('trash'));
+el.acts.inbox.addEventListener('click', () => sortTo('inbox'));
+$('act-skip').addEventListener('click', () => step(1));
+$('btn-next').addEventListener('click', () => step(1));
+$('btn-prev').addEventListener('click', () => step(-1));
+el.play.addEventListener('click', togglePlay);
+$('btn-settings').addEventListener('click', openSettings);
+$('btn-rescan').addEventListener('click', rescan);
+el.out.addEventListener('click', toggleExclusive);
+el.toastUndo.addEventListener('click', undo);
+
+el.seek.addEventListener('input', () => {
+  S.seeking = true;
+  setFill(el.seek);
+  el.pos.textContent = fmtTime((el.seek.value / 1000) * (S.status.duration || 0));
+});
+el.seek.addEventListener('change', async () => {
+  const secs = (el.seek.value / 1000) * (S.status.duration || 0);
+  await invoke('seek', { secs });
+  setTimeout(() => (S.seeking = false), 300);
+});
+
+el.volume.addEventListener('input', () => {
+  setFill(el.volume);
+  S.cfg.volume = el.volume.value / 100;
+  invoke('set_volume', { volume: S.cfg.volume });
+});
+
+document.addEventListener('keydown', (e) => {
+  if (!el.settings.classList.contains('hidden')) {
+    if (e.key === 'Escape') closeSettings();
+    return;
+  }
+  if (e.target === el.search) {
+    if (e.key === 'Escape' || e.key === 'Enter') el.search.blur();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey) {
+    if (e.code === 'KeyZ') { e.preventDefault(); undo(); }
+    return;
+  }
+  switch (e.code) {
+    case 'ArrowRight': e.preventDefault(); e.shiftKey ? seekBy(10) : sortTo('fav'); break;
+    case 'ArrowLeft': e.preventDefault(); e.shiftKey ? seekBy(-10) : sortTo('trash'); break;
+    case 'KeyD': sortTo('fav'); break;
+    case 'KeyA': sortTo('trash'); break;
+    case 'Backspace': case 'KeyU': e.preventDefault(); sortTo('inbox'); break;
+    case 'ArrowDown': case 'KeyS': e.preventDefault(); step(1); break;
+    case 'ArrowUp': case 'KeyW': e.preventDefault(); step(-1); break;
+    case 'Space': e.preventDefault(); togglePlay(); break;
+    case 'KeyZ': undo(); break;
+    case 'KeyE': toggleExclusive(); break;
+    case 'KeyR': rescan(); break;
+    case 'Digit1': switchTab('inbox'); break;
+    case 'Digit2': switchTab('fav'); break;
+    case 'Digit3': switchTab('trash'); break;
+    case 'Slash': e.preventDefault(); el.search.focus(); break;
+  }
+});
+
+(async function init() {
+  S.cfg = await invoke('get_config');
+  el.volume.value = Math.round(S.cfg.volume * 100);
+  setFill(el.volume);
+  setFill(el.seek);
+  await rescan();
+  if (!S.cfg.inbox) openSettings();
+  setInterval(pollStatus, 250);
+})();

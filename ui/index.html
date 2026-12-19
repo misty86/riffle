@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Riffle</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="backdrop"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">◐</span> Riffle
+    </div>
+    <nav class="tabs">
+      <button class="tab active" data-tab="inbox"><span class="dot inbox"></span>Входящие <b id="count-inbox">0</b></button>
+      <button class="tab" data-tab="fav"><span class="dot fav"></span>Избранное <b id="count-fav">0</b></button>
+      <button class="tab" data-tab="trash"><span class="dot trash"></span>Мусор <b id="count-trash">0</b></button>
+    </nav>
+    <div class="top-actions">
+      <button id="btn-rescan" class="icon-btn" title="Пересканировать папки (R)">⟳</button>
+      <button id="btn-settings" class="icon-btn" title="Настройки">⚙</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <input id="search" type="search" placeholder="Поиск…  ( / )" autocomplete="off" spellcheck="false" />
+      <div id="list" class="list"></div>
+    </aside>
+
+    <section class="stage">
+      <div id="empty" class="empty hidden">
+        <div class="empty-icon">♪</div>
+        <div id="empty-text">Здесь пусто</div>
+      </div>
+
+      <div id="card" class="card hidden">
+        <div class="stamp stamp-fav">ИЗБРАННОЕ</div>
+        <div class="stamp stamp-trash">МУСОР</div>
+        <div class="stamp stamp-inbox">ВО ВХОДЯЩИЕ</div>
+        <div class="cover-wrap">
+          <img id="cover" class="cover" alt="" draggable="false" />
+          <div id="cover-ph" class="cover-ph">♪</div>
+        </div>
+        <div class="meta">
+          <div id="title" class="title"></div>
+          <div id="artist" class="artist"></div>
+          <div id="album" class="album"></div>
+          <div class="badges">
+            <span id="fmt" class="badge"></span>
+            <span id="where" class="badge subtle"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="act-trash" class="act trash" title="В мусор (←)"><span>←</span>Мусор</button>
+        <button id="act-skip" class="act skip" title="Следующий без сортировки (↓)"><span>↓</span>Пропуск</button>
+        <button id="act-inbox" class="act inbox" title="Вернуть во входящие (Backspace)"><span>⌫</span>Во входящие</button>
+        <button id="act-fav" class="act fav" title="В избранное (→)">Избранное<span>→</span></button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="player">
+    <div class="transport">
+      <button id="btn-prev" class="icon-btn" title="Предыдущий (↑)">⏮</button>
+      <button id="btn-play" class="play-btn" title="Пауза / воспроизведение (Пробел)">▶</button>
+      <button id="btn-next" class="icon-btn" title="Следующий (↓)">⏭</button>
+    </div>
+    <div class="seek">
+      <span id="pos" class="time">0:00</span>
+      <input id="seek" type="range" min="0" max="1000" value="0" />
+      <span id="dur" class="time">0:00</span>
+    </div>
+    <div class="right">
+      <span class="vol-icon">🔊</span>
+      <input id="volume" type="range" min="0" max="100" value="100" title="Громкость (100% = без обработки сигнала)" />
+      <button id="out-badge" class="out-badge" title="Режим вывода: нажми, чтобы переключить (E)">—</button>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast hidden">
+    <span id="toast-text"></span>
+    <button id="toast-undo">Отменить (Z)</button>
+  </div>
+
+  <div id="settings" class="modal hidden">
+    <div class="modal-box">
+      <h2>Настройки</h2>
+      <p class="hint">Пути хранятся локально на каждом устройстве: на Mac можно указать свои.</p>
+
+      <label class="field">
+        <span><span class="dot inbox"></span>Входящие (сырая папка)</span>
+        <div class="path-row"><input id="cfg-inbox" readonly placeholder="Не выбрано" /><button data-pick="inbox">Выбрать…</button></div>
+      </label>
+      <label class="field">
+        <span><span class="dot fav"></span>Избранное</span>
+        <div class="path-row"><input id="cfg-fav" readonly placeholder="Не выбрано" /><button data-pick="fav">Выбрать…</button></div>
+      </label>
+      <label class="field">
+        <span><span class="dot trash"></span>Мусор</span>
+        <div class="path-row"><input id="cfg-trash" readonly placeholder="Не выбрано" /><button data-pick="trash">Выбрать…</button></div>
+      </label>
+
+      <label class="check">
+        <input id="cfg-exclusive" type="checkbox" />
+        <span>
+          <b>Bit-perfect (эксклюзивный режим)</b><br />
+          <small id="exclusive-hint"></small>
+        </span>
+      </label>
+      <label class="check">
+        <input id="cfg-autoplay" type="checkbox" />
+        <span><b>Автовоспроизведение</b><br /><small>Карточка начинает играть сразу после свайпа</small></span>
+      </label>
+
+      <div class="keys">
+        <div><kbd>→</kbd> в избранное</div>
+        <div><kbd>←</kbd> в мусор</div>
+        <div><kbd>⌫</kbd> во входящие</div>
+        <div><kbd>↓</kbd>/<kbd>↑</kbd> следующий / предыдущий</div>
+        <div><kbd>Пробел</kbd> пауза</div>
+        <div><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> перемотка ±10 с</div>
+        <div><kbd>Z</kbd> отменить перенос</div>
+        <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> вкладки</div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="cfg-cancel" class="ghost">Закрыть</button>
+        <button id="cfg-save" class="primary">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
