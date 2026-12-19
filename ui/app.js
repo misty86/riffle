@@ -154,8 +154,12 @@ function showCover(src) {
 }
 
 async function showCard({ play = false, animate = true } = {}) {
-  const items = view();
-  if (!S.cur || !items.some((e) => e.rel === S.cur)) S.cur = items.length ? items[0].rel : null;
+  // The card stays on its track while it exists in this tab, even if the
+  // search filter hides it from the list.
+  if (!S.cur || !S.lists[S.tab].some((e) => e.rel === S.cur)) {
+    const items = view();
+    S.cur = items.length ? items[0].rel : null;
+  }
   markCurrentRow();
 
   if (!S.cur) {
@@ -213,6 +217,8 @@ async function showCard({ play = false, animate = true } = {}) {
 async function playCurrent(start = 0) {
   if (!S.cur) return;
   const k = key(S.tab, S.cur);
+  // Already loaded in the player: don't restart it (unless it has finished).
+  if (S.status.key === k && !S.status.ended && start === 0) return k;
   S.endedKey = null;
   try {
     await invoke('play', { kind: S.tab, rel: S.cur, start });
@@ -238,9 +244,13 @@ async function seekBy(delta) {
 }
 
 function select(rel, { play } = {}) {
+  const shouldPlay = play ?? (S.cfg.autoplay || !!S.status.playing);
+  if (rel === S.cur) {
+    if (shouldPlay) playCurrent();
+    return;
+  }
   S.cur = rel;
-  const wasPlaying = !!S.status.playing;
-  showCard({ play: play ?? (S.cfg.autoplay || wasPlaying) });
+  showCard({ play: shouldPlay });
 }
 
 function step(dir) {
@@ -365,6 +375,7 @@ async function sortTo(dest) {
 
   try {
     const [newRel] = await Promise.all([invoke('move_track', { from, rel, to: dest }), flyOut(dest)]);
+    if (S.status.key === key(from, rel)) S.status = {}; // the backend stopped it
     const idx = S.lists[from].findIndex((e) => e.rel === rel);
     const [entry] = S.lists[from].splice(idx, 1);
     insertSorted(S.lists[dest], { ...entry, rel: newRel });
@@ -389,6 +400,7 @@ async function undo() {
   S.busy = true;
   try {
     const back = await invoke('move_track', { from: h.to, rel: h.rel, to: h.from });
+    if (S.status.key === key(h.to, h.rel)) S.status = {};
     const idx = S.lists[h.to].findIndex((e) => e.rel === h.rel);
     const [entry] = idx >= 0 ? S.lists[h.to].splice(idx, 1) : [{ size: 0 }];
     insertSorted(S.lists[h.from], { ...entry, rel: back });
@@ -549,7 +561,7 @@ el.list.addEventListener('click', (e) => {
 el.search.addEventListener('input', () => {
   S.filter = el.search.value.trim().toLowerCase();
   renderList();
-  showCard({ play: false, animate: false });
+  if (!S.cur) showCard({ play: false, animate: false });
 });
 
 el.acts.fav.addEventListener('click', () => sortTo('fav'));
