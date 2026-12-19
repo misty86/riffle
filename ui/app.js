@@ -23,6 +23,20 @@ const S = {
 };
 
 const $ = (id) => document.getElementById(id);
+// Play/pause as SVG: font glyphs (▶ ❚❚) sit off-center differently in every font.
+// The triangle sits a bit right of the box center (optical centering).
+const ICON = {
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.1 5.5v13L18.1 12z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2"/></svg>',
+};
+function setPlayIcon(btn, playing) {
+  const want = playing ? 'pause' : 'play';
+  if (btn.dataset.icon !== want) {
+    btn.dataset.icon = want;
+    btn.innerHTML = ICON[want];
+  }
+}
+
 const el = {
   list: $('list'), search: $('search'), card: $('card'), empty: $('empty'), emptyText: $('empty-text'),
   cover: $('cover'), coverWrap: document.querySelector('.cover-wrap'), backdrop: $('backdrop'),
@@ -355,7 +369,7 @@ $('card-play').addEventListener('click', () => (cardIsLoaded() ? invoke('toggle'
 function renderCardPlay() {
   const on = cardIsLoaded() && S.status.playing;
   const btn = $('card-play');
-  btn.textContent = on ? '❚❚' : '▶';
+  setPlayIcon(btn, on);
   btn.classList.toggle('on', on);
 }
 
@@ -461,7 +475,7 @@ async function pollStatus() {
   try {
     const st = await invoke('status');
     S.status = st;
-    el.play.textContent = st.playing ? '❚❚' : '▶';
+    setPlayIcon(el.play, st.playing);
     const dur = st.duration || 0;
     el.dur.textContent = fmtTime(dur);
     if (!S.seeking) {
@@ -1013,6 +1027,8 @@ document.querySelectorAll('#theme-seg button').forEach((b) =>
 (async function init() {
   S.cfg = await invoke('get_config');
   applyTheme(S.cfg.theme);
+  setPlayIcon(el.play, false);
+  setPlayIcon($('card-play'), false);
   el.volume.value = Math.round(S.cfg.volume * 100);
   setFill(el.volume);
   setFill(el.seek);

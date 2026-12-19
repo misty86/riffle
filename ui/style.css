@@ -191,16 +191,19 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .cover-wrap.has-cover .cover-ph { display: none; }
 
+.meta-head { display: flex; align-items: center; gap: 14px; }
+.meta-text { flex: 1; min-width: 0; }
 .card-play {
-  position: absolute; right: 12px; bottom: 12px; z-index: 1;
-  width: 52px; height: 52px; border-radius: 50%; border: none;
-  display: grid; place-items: center; font-size: 18px; padding-left: 3px;
-  background: rgb(var(--panel) / 0.72); color: var(--text);
-  backdrop-filter: blur(10px); box-shadow: 0 6px 24px var(--shadow);
-  transition: transform 0.12s, background 0.15s;
+  flex: none; width: 52px; height: 52px; border-radius: 50%; border: none; padding: 0;
+  display: grid; place-items: center;
+  background: var(--fav); color: var(--bg);
+  box-shadow: 0 6px 20px rgb(var(--fav-rgb) / 0.3);
+  transition: transform 0.12s, box-shadow 0.15s, filter 0.15s;
 }
-.card-play:hover { transform: scale(1.07); background: rgb(var(--panel) / 0.88); }
-.card-play.on { background: var(--fav); color: var(--bg); padding-left: 0; font-size: 15px; }
+.card-play:hover { transform: scale(1.06); box-shadow: 0 8px 26px rgb(var(--fav-rgb) / 0.42); }
+.card-play:active { transform: scale(0.95); }
+.card-play svg { width: 24px; height: 24px; fill: currentColor; display: block; }
+.play-btn svg { width: 20px; height: 20px; fill: currentColor; display: block; }
 
 .meta { padding: 16px 4px 4px; }
 .title { font-size: 20px; font-weight: 650; line-height: 1.25; word-break: break-word; }
@@ -272,7 +275,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .transport { display: flex; align-items: center; gap: 6px; }
 .play-btn {
-  width: 44px; height: 44px; border-radius: 50%; border: none;
+  width: 44px; height: 44px; border-radius: 50%; border: none; padding: 0;
   background: var(--text); color: var(--bg); font-size: 16px;
   display: grid; place-items: center; transition: transform 0.1s;
 }
