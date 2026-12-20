@@ -1,10 +1,10 @@
 // Light show: a quiet background that moves with the playing track.
 // The backend analyses exactly what goes to the speakers (see audio/viz.rs);
-// here we smooth it, find beats and paint one of three effects in the colours
+// here we smooth it, find beats and paint one of four effects in the colours
 // of the playing track's cover. Runs only while music plays, fades out on pause.
 const Viz = (() => {
-  const MODES = ['off', 'breath', 'aurora', 'spectrum'];
-  const NAMES = { off: 'выкл', breath: 'Дыхание', aurora: 'Сияние', spectrum: 'Спектр' };
+  const MODES = ['off', 'breath', 'aurora', 'spectrum', 'snow'];
+  const NAMES = { off: 'выкл', breath: 'Дыхание', aurora: 'Сияние', spectrum: 'Спектр', snow: 'Снег' };
   const FALLBACK = [[61, 220, 151], [124, 108, 255], [80, 170, 255]];
 
   const canvas = document.createElement('canvas');
@@ -86,7 +86,7 @@ const Viz = (() => {
   let scale = 1;
   function resize() {
     // Soft glows look the same at half resolution and cost a quarter.
-    scale = mode === 'spectrum' ? Math.min(window.devicePixelRatio || 1, 2) : 0.5;
+    scale = mode === 'spectrum' || mode === 'snow' ? Math.min(window.devicePixelRatio || 1, 2) : 0.5;
     const w = Math.round(innerWidth * scale), h = Math.round(innerHeight * scale);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   }
@@ -244,6 +244,115 @@ const Viz = (() => {
     }
   }
 
+  // ---------- snow ----------
+  // Slow snowfall in three depths. The music sets the mood rather than the
+  // rhythm: louder passages make it fall a little faster, beats raise a soft
+  // gust of wind, and bells and other highs make the big flakes glint.
+  const flakes = [];
+  let wind = 0, sprites = null, spritesKey = '';
+
+  function snowSprites() {
+    const key = dark() ? 'dark' : 'light';
+    if (key === spritesKey) return sprites;
+    spritesKey = key;
+    const col = dark() ? '255,255,255' : '105,130,175';
+    const dot = document.createElement('canvas');
+    dot.width = dot.height = 32;
+    let g = dot.getContext('2d');
+    const rg = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+    rg.addColorStop(0, `rgba(${col},1)`);
+    rg.addColorStop(0.35, `rgba(${col},0.7)`);
+    rg.addColorStop(1, `rgba(${col},0)`);
+    g.fillStyle = rg;
+    g.fillRect(0, 0, 32, 32);
+    // A six-armed crystal with two pairs of side branches on every arm.
+    const star = document.createElement('canvas');
+    star.width = star.height = 64;
+    g = star.getContext('2d');
+    g.translate(32, 32);
+    g.strokeStyle = `rgba(${col},1)`;
+    g.lineWidth = 2.4;
+    g.lineCap = 'round';
+    g.shadowColor = `rgba(${col},0.8)`;
+    g.shadowBlur = 4;
+    for (let i = 0; i < 6; i++) {
+      g.save();
+      g.rotate((i * Math.PI) / 3);
+      g.beginPath();
+      g.moveTo(0, 0);
+      g.lineTo(0, -26);
+      for (const [d, l] of [[11, 8], [18, 6]]) {
+        g.moveTo(0, -d); g.lineTo(-l * 0.8, -d - l * 0.6);
+        g.moveTo(0, -d); g.lineTo(l * 0.8, -d - l * 0.6);
+      }
+      g.stroke();
+      g.restore();
+    }
+    sprites = { dot, star };
+    return sprites;
+  }
+
+  function newFlake(w, h, anywhere) {
+    // Depth: most flakes are far, tiny and slow; some of the near ones are crystals.
+    const z = Math.pow(Math.random(), 2);
+    const crystal = z > 0.45 && Math.random() < 0.5;
+    return {
+      z, crystal,
+      x: Math.random() * w,
+      y: anywhere ? Math.random() * h : -20 - Math.random() * 40,
+      size: crystal ? 12 + 16 * z : 2.8 + 8 * z,
+      speed: 9 + 45 * z, // px/s: slow, and slower further away (parallax)
+      sway: 4 + 26 * z, freq: 0.15 + Math.random() * 0.35, ph: Math.random() * 6.28,
+      rot: Math.random() * 6.28, spin: (Math.random() - 0.5) * 0.6,
+      tw: Math.random() * 6.28,
+    };
+  }
+
+  function drawSnow(t, dt, I, F) {
+    const st = document.querySelector('.stage').getBoundingClientRect();
+    const w = st.width, h = st.height;
+    const want = Math.round(((w * h) / 2000) * (0.4 + 0.6 * I));
+    while (flakes.length < want) flakes.push(newFlake(w, h, true));
+    if (flakes.length > want) flakes.length = want;
+
+    const flow = 0.7 + 0.6 * soft.level;
+    const drift = Math.sin(t * 0.05); // the wind turns around about once a minute
+    const target = 10 * drift + 24 * swell * I * (drift < 0 ? -1 : 1);
+    wind += (target - wind) * (1 - Math.exp(-dt * 0.8));
+
+    // Keep the flakes off the translucent card.
+    const b = cardBox();
+    ctx.beginPath();
+    ctx.rect(0, 0, canvas.width, canvas.height);
+    ctx.roundRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h, 22 * scale);
+    ctx.clip('evenodd');
+
+    const sp = snowSprites();
+    const X0 = st.left * scale, Y0 = st.top * scale;
+    const A = (dark() ? 0.85 : 0.75) * F * (0.6 + 0.4 * I);
+    for (const f of flakes) {
+      f.y += f.speed * flow * dt;
+      f.x += wind * (0.4 + 0.8 * f.z) * dt;
+      f.rot += f.spin * dt;
+      if (f.y > h + 30) Object.assign(f, newFlake(w, h, false));
+      if (f.x < -40) f.x += w + 80;
+      else if (f.x > w + 40) f.x -= w + 80;
+      const x = f.x + Math.sin(t * f.freq * 6.28 + f.ph) * f.sway;
+      const glint = f.z > 0.5 ? env.high * (0.5 + 0.5 * Math.sin(t * 2.2 + f.tw)) : 0;
+      ctx.globalAlpha = Math.min(1, A * (0.5 + 0.5 * f.z + 0.6 * glint));
+      const s = f.size * scale, px = X0 + x * scale, py = Y0 + f.y * scale;
+      if (f.crystal) {
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(f.rot);
+        ctx.drawImage(sp.star, -s / 2, -s / 2, s, s);
+        ctx.restore();
+      } else {
+        ctx.drawImage(sp.dot, px - s / 2, py - s / 2, s, s);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
 
   // ---------- loop ----------
   function frame(now) {
@@ -270,6 +379,7 @@ const Viz = (() => {
     if (mode === 'breath') drawBreath(t, intensity, fade);
     else if (mode === 'aurora') drawAurora(t, dt, intensity, fade);
     else if (mode === 'spectrum') drawSpectrum(intensity, fade);
+    else if (mode === 'snow') drawSnow(t, dt, intensity, fade);
     ctx.restore();
     ctx.globalCompositeOperation = 'source-over';
   }

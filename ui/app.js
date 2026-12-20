@@ -1064,6 +1064,9 @@ document.querySelectorAll('#theme-seg button').forEach((b) =>
 );
 
 (async function init() {
+  // viz.js and update.js come after this file: without the wait, a fast
+  // get_config could resume init before Viz exists and stop it halfway.
+  if (document.readyState === 'loading') await new Promise((r) => addEventListener('DOMContentLoaded', r, { once: true }));
   S.cfg = await invoke('get_config');
   applyTheme(S.cfg.theme);
   Viz.apply(S.cfg.viz, S.cfg.viz_intensity);
