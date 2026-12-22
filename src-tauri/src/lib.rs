@@ -3,6 +3,7 @@ mod config;
 mod cue;
 mod ffmpeg;
 mod library;
+mod media;
 mod split;
 mod update;
 
@@ -308,13 +309,18 @@ pub fn run() {
             let cfg = Config::load(&cfg_path);
             let player = Player::new(cfg.exclusive, cfg.volume);
             app.manage(AppState { cfg: Mutex::new(cfg), cfg_path, player, hotkeys: Mutex::new(HashMap::new()) });
+            app.manage(update::Pending::default());
+            media::init(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             audio::viz::viz_enable,
             audio::viz::viz_frame,
             update::check_update,
-            update::install_update,
+            update::download_update,
+            update::restart_to_update,
+            update::changelog,
+            media::media_update,
             get_config,
             ffmpeg_status,
             save_config,
@@ -333,6 +339,11 @@ pub fn run() {
             split_image,
             split_all
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Riffle");
+        .build(tauri::generate_context!())
+        .expect("error while running Riffle")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                update::install_on_exit(app);
+            }
+        });
 }

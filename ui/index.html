@@ -52,7 +52,13 @@
               <div id="artist" class="artist"></div>
               <div id="album" class="album"></div>
             </div>
+          </div>
+          <div class="controls">
+            <button id="ctl-shuffle" class="ctl toggle" title="Перемешать (H)"></button>
+            <button id="ctl-prev" class="ctl" title="Предыдущий трек"></button>
             <button id="card-play" class="card-play" title="Играть / пауза (Enter)"></button>
+            <button id="ctl-next" class="ctl" title="Следующий трек"></button>
+            <button id="ctl-repeat" class="ctl toggle" title="По кругу (L)"></button>
           </div>
           <div class="badges">
             <span id="fmt" class="badge"></span>
@@ -65,11 +71,6 @@
   </main>
 
   <footer class="player">
-    <div class="transport">
-      <button id="btn-prev" class="icon-btn" title="Предыдущий (↑)">⏮</button>
-      <button id="btn-play" class="play-btn" title="Пауза / воспроизведение (Пробел)"></button>
-      <button id="btn-next" class="icon-btn" title="Следующий (↓)">⏭</button>
-    </div>
     <button id="now" class="now hidden" title="Показать играющий трек (P)">
       <img id="now-cover" class="hidden" alt="" />
       <span class="now-text"><span id="now-title"></span><span id="now-sub"></span></span>
@@ -165,6 +166,8 @@
         <div><kbd>←</kbd> в мусор</div>
         <div><kbd>⌫</kbd> во входящие</div>
         <div><kbd>↓</kbd>/<kbd>↑</kbd> следующий / предыдущий</div>
+        <div><kbd>H</kbd> перемешать · <kbd>L</kbd> по кругу</div>
+        <div><kbd>F</kbd> режим фокуса · <kbd>Esc</kbd> выйти</div>
         <div><kbd>Пробел</kbd> пауза</div>
         <div><kbd>Enter</kbd> / двойной клик: играть показанный</div>
         <div><kbd>P</kbd> вернуться к играющему</div>

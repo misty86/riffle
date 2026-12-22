@@ -21,10 +21,14 @@ pub struct Config {
     pub hotkeys: BTreeMap<String, String>,
     /// "system", "dark" or "light".
     pub theme: String,
-    /// Light show: "off", "breath", "aurora", "spectrum" or "ripples".
+    /// Light show: "off", "breath", "aurora", "spectrum" or "snow".
     pub viz: String,
     /// Light show strength, 0.1..1.
     pub viz_intensity: f32,
+    /// Random order for whatever comes next (end of track, skip, after sorting).
+    pub shuffle: bool,
+    /// "off", "all" (the list starts over) or "one" (the track repeats).
+    pub repeat: String,
 }
 
 fn default_hotkeys() -> BTreeMap<String, String> {
@@ -54,6 +58,8 @@ impl Default for Config {
             theme: "system".into(),
             viz: "breath".into(),
             viz_intensity: 0.6,
+            shuffle: false,
+            repeat: "off".into(),
         }
     }
 }

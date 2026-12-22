@@ -44,6 +44,23 @@ jobs:
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@^2
 
+      # The release notes: this version's part of CHANGELOG.md (the app shows
+      # them before and after an update), then how to install.
+      - name: Release notes
+        id: notes
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          {
+            echo "body<<RIFFLE_NOTES_END"
+            awk -v v="$v" '/^## /{ if (on) exit; on = ($2 == v); next } on' CHANGELOG.md
+            echo
+            echo "## Установка"
+            echo
+            echo "Windows — \`.exe\` (или \`.msi\`), macOS — \`.dmg\` (Apple Silicon и Intel). Уже установленный Riffle обновится сам."
+            echo "RIFFLE_NOTES_END"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Tests
         working-directory: src-tauri
         run: cargo test
@@ -58,7 +75,7 @@ jobs:
           args: ${{ matrix.args }}
           tagName: ${{ github.ref_name }}
           releaseName: Riffle __VERSION__
-          releaseBody: Установщики для Windows и macOS.
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

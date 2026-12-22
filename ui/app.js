@@ -28,6 +28,10 @@ const $ = (id) => document.getElementById(id);
 const ICON = {
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.1 5.5v13L18.1 12z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
   pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2"/></svg>',
+  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5.5" width="2.4" height="13" rx="1"/><path d="M19 5.8v12.4a.8.8 0 0 1-1.2.7L9 12.7a.8.8 0 0 1 0-1.4l8.8-6.2a.8.8 0 0 1 1.2.7z"/></svg>',
+  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="16.6" y="5.5" width="2.4" height="13" rx="1"/><path d="M5 5.8v12.4a.8.8 0 0 0 1.2.7l8.8-6.2a.8.8 0 0 0 0-1.4L6.2 5.1A.8.8 0 0 0 5 5.8z"/></svg>',
+  shuffle: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h4v4M4 20 20 4M20 16v4h-4M14.5 14.5 20 20M4 4l5 5"/></svg>',
+  repeat: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="m7 22-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/></svg>',
 };
 function setPlayIcon(btn, playing) {
   const want = playing ? 'pause' : 'play';
@@ -41,7 +45,7 @@ const el = {
   list: $('list'), search: $('search'), card: $('card'), empty: $('empty'), emptyText: $('empty-text'),
   cover: $('cover'), coverWrap: document.querySelector('.cover-wrap'), backdrop: $('backdrop'),
   title: $('title'), artist: $('artist'), album: $('album'), fmt: $('fmt'), where: $('where'),
-  play: $('btn-play'), seek: $('seek'), pos: $('pos'), dur: $('dur'), volume: $('volume'), out: $('out-badge'),
+  seek: $('seek'), pos: $('pos'), dur: $('dur'), volume: $('volume'), out: $('out-badge'),
   toast: $('toast'), toastText: $('toast-text'), toastUndo: $('toast-undo'),
   settings: $('settings'),
   stamps: {
@@ -201,7 +205,7 @@ async function showCard({ play = false, animate = true } = {}) {
   el.album.textContent = g.album;
   el.fmt.textContent = g.ext;
   el.fmt.className = 'badge';
-  el.where.textContent = g.folder || LABEL[kind];
+  el.where.textContent = el.where.title = g.folder || LABEL[kind];
   renderSplitButton();
   showCover(null);
 
@@ -405,18 +409,80 @@ function select(rel, { play = false } = {}) {
   showCard({ play });
 }
 
-function step(dir) {
+// ---------- order: shuffle and repeat ----------
+
+// Per tab, in shuffle: the tracks already played this round, and the way back.
+const shuffled = { played: {}, back: {} };
+const playedIn = (kind) => (shuffled.played[kind] ||= new Set());
+const backIn = (kind) => (shuffled.back[kind] ||= []);
+function resetShuffle() {
+  shuffled.played = {};
+  shuffled.back = {};
+}
+
+function randomOther(items, rel) {
+  const pool = items.filter((e) => e.rel !== rel);
+  return pool.length ? pool[Math.floor(Math.random() * pool.length)].rel : null;
+}
+
+/// The track after `rel` (dir 1) or before it (dir -1) in `items`, with shuffle
+/// and repeat-the-list applied. Shuffle plays every track once per round and
+/// "back" retraces what was actually played. null: nothing there.
+function neighbour(kind, rel, dir, items) {
+  if (!items.length) return null;
+  if (S.cfg.shuffle) {
+    if (dir < 0) {
+      const back = backIn(kind);
+      while (back.length) {
+        const r = back.pop();
+        if (r !== rel && items.some((e) => e.rel === r)) return r;
+      }
+      return null;
+    }
+    const played = playedIn(kind);
+    played.add(rel);
+    let pool = items.filter((e) => !played.has(e.rel));
+    if (!pool.length) {
+      if (S.cfg.repeat !== 'all') return null;
+      played.clear();
+      played.add(rel);
+      pool = items.filter((e) => e.rel !== rel);
+      if (!pool.length) return null;
+    }
+    const next = pool[Math.floor(Math.random() * pool.length)].rel;
+    backIn(kind).push(rel);
+    played.add(next);
+    return next;
+  }
+  const i = items.findIndex((e) => e.rel === rel);
+  let j = i < 0 ? (dir > 0 ? 0 : items.length - 1) : i + dir;
+  if (j < 0 || j >= items.length) {
+    if (S.cfg.repeat !== 'all') return null;
+    j = (j + items.length) % items.length;
+  }
+  return items[j].rel === rel ? null : items[j].rel;
+}
+
+function shake() {
+  el.card.classList.remove('shake');
+  void el.card.offsetWidth;
+  el.card.classList.add('shake');
+}
+
+/// ↓/↑ and the card's ⏮ ⏭. The keys browse (playback carries on only from the
+/// playing card); the buttons always play.
+function step(dir, { play } = {}) {
   const items = view();
   if (!items.length) return;
-  const i = items.findIndex((e) => e.rel === S.cur);
-  const j = Math.min(items.length - 1, Math.max(0, i + dir));
-  if (j === i) {
-    el.card.classList.remove('shake');
-    void el.card.offsetWidth;
-    el.card.classList.add('shake');
-    return;
-  }
-  select(items[j].rel, { play: continuesPlayback(key(S.tab, S.cur)) });
+  const next = neighbour(S.tab, S.cur, dir, items);
+  if (!next) return shake();
+  select(next, { play: play ?? continuesPlayback(key(S.tab, S.cur)) });
+}
+
+/// Media keys and the OS panel: next/previous from the playing track.
+async function skip(dir) {
+  await focusPlaying();
+  step(dir, { play: true });
 }
 
 function splitKey(k) {
@@ -424,19 +490,59 @@ function splitKey(k) {
   return [k.slice(0, i), k.slice(i + 1)];
 }
 
-/// When a track ends, the next one in its own folder list plays. The card
-/// follows only if it was showing the finished track.
+/// When a track ends, the next one in its own folder list plays (or the same
+/// one again, on repeat-one). The card follows only if it was showing the
+/// finished track.
 function advanceAfterEnd(endedKey) {
   const [kind, rel] = splitKey(endedKey);
-  const list = S.lists[kind] || [];
-  const i = list.findIndex((e) => e.rel === rel);
-  const next = i >= 0 ? list[i + 1] : null;
+  const showing = kind === S.tab && S.cur === rel;
+  const next = S.cfg.repeat === 'one' ? rel : neighbour(kind, rel, 1, S.lists[kind] || []);
   if (!next) return;
-  if (kind === S.tab && S.cur === rel) {
-    select(next.rel, { play: true });
+  if (showing) {
+    select(next, { play: true });
   } else {
-    invoke('play', { kind, rel: next.rel, start: 0 }).catch((e) => toast(errText(e), { error: true }));
+    S.endedKey = null;
+    invoke('play', { kind, rel: next, start: 0 }).catch((e) => toast(errText(e), { error: true }));
   }
+}
+
+const REPEAT_NAMES = { off: 'выкл', all: 'весь список', one: 'один трек' };
+
+function renderOrder() {
+  const sh = $('ctl-shuffle'), rp = $('ctl-repeat');
+  sh.classList.toggle('on', !!S.cfg.shuffle);
+  sh.title = `Перемешать: ${S.cfg.shuffle ? 'вкл' : 'выкл'} (H)`;
+  rp.classList.toggle('on', S.cfg.repeat !== 'off');
+  rp.classList.toggle('one', S.cfg.repeat === 'one');
+  rp.title = `По кругу: ${REPEAT_NAMES[S.cfg.repeat] || 'выкл'} (L)`;
+}
+
+async function saveOrder(patch, note) {
+  const cfg = { ...S.cfg, ...patch };
+  S.cfg = cfg;
+  renderOrder();
+  toast(note, { ms: 1600 });
+  try {
+    reportHotkeyErrors(await invoke('save_config', { cfg }));
+  } catch (e) {
+    toast(errText(e), { error: true });
+  }
+}
+
+function toggleShuffle() {
+  resetShuffle();
+  saveOrder({ shuffle: !S.cfg.shuffle }, `Перемешать: ${S.cfg.shuffle ? 'выкл' : 'вкл'}`);
+}
+
+function cycleRepeat() {
+  const next = { off: 'all', all: 'one', one: 'off' }[S.cfg.repeat] || 'all';
+  saveOrder({ repeat: next }, `По кругу: ${REPEAT_NAMES[next]}`);
+}
+
+// ---------- focus mode ----------
+
+function toggleFocus() {
+  document.body.classList.toggle('focus');
 }
 
 // ---------- "now playing" in the player bar ----------
@@ -445,7 +551,7 @@ const infoCache = new Map(); // key -> { title, artist, cover }, small LRU
 
 function cacheInfo(k, info) {
   infoCache.delete(k);
-  infoCache.set(k, { title: info.title, artist: info.artist, cover: info.cover });
+  infoCache.set(k, { title: info.title, artist: info.artist, album: info.album, cover: info.cover, duration: info.duration });
   if (infoCache.size > 40) infoCache.delete(infoCache.keys().next().value);
 }
 
@@ -485,7 +591,6 @@ async function pollStatus() {
   try {
     const st = await invoke('status');
     S.status = st;
-    setPlayIcon(el.play, st.playing);
     const dur = st.duration || 0;
     el.dur.textContent = fmtTime(dur);
     if (!S.seeking) {
@@ -513,6 +618,7 @@ async function pollStatus() {
       S.endedKey = st.key;
       advanceAfterEnd(st.key);
     }
+    reportMedia(st);
   } catch (_) { /* ignore */ }
 }
 
@@ -586,7 +692,14 @@ async function sortTo(dest) {
   // Pick the card that comes next before the list changes.
   const items = view();
   const i = items.findIndex((e) => e.rel === rel);
-  const next = items[i + 1] || items[i - 1] || null;
+  let next;
+  if (S.cfg.shuffle) {
+    next = randomOther(items.filter((e) => !playedIn(from).has(e.rel)), rel) ?? randomOther(items, rel);
+    if (next) playedIn(from).add(next);
+  } else {
+    const wrap = S.cfg.repeat === 'all' && items[0] && items[0].rel !== rel ? items[0] : null;
+    next = (items[i + 1] || wrap || items[i - 1] || null)?.rel ?? null;
+  }
   const wasPlaying = S.status.key === key(from, rel);
   const playNext = continuesPlayback(key(from, rel));
 
@@ -597,7 +710,7 @@ async function sortTo(dest) {
     const [entry] = S.lists[from].splice(idx, 1);
     insertSorted(S.lists[dest], { ...entry, rel: newRel });
     S.history.push({ from, to: dest, rel: newRel, wasPlaying });
-    S.cur = next ? next.rel : null;
+    S.cur = next;
     resetCard();
     renderCounts();
     renderList();
@@ -811,6 +924,48 @@ async function onGlobalAction(action) {
 
 window.__TAURI__.event.listen('global-action', (e) => onGlobalAction(e.payload));
 
+// ---------- media keys and the OS "now playing" panel ----------
+
+window.__TAURI__.event.listen('media-key', ({ payload }) => {
+  switch (payload) {
+    case 'toggle': return S.status.key ? invoke('toggle') : playCurrent();
+    case 'play': return S.status.key ? (S.status.playing || invoke('toggle')) : playCurrent();
+    case 'pause': return S.status.playing && invoke('toggle');
+    case 'next': return skip(1);
+    case 'prev': return skip(-1);
+  }
+});
+window.__TAURI__.event.listen('media-seek', ({ payload }) => {
+  if (S.status.key) invoke('seek', { secs: payload });
+});
+
+/// Tell the OS what plays: on a new track (once its tags are in), on play /
+/// pause, and after a seek. Plain playback the OS counts on by itself.
+const media = { key: undefined, state: '', pos: 0, at: 0 };
+function reportMedia(st) {
+  const state = st.key && !st.ended ? (st.playing ? 'playing' : 'paused') : 'stopped';
+  const info = st.key ? infoCache.get(st.key) : null;
+  if (st.key && !info) return; // tags still loading
+  const now = performance.now();
+  const pos = st.position || 0;
+  const expected = media.pos + (media.state === 'playing' ? (now - media.at) / 1000 : 0);
+  const newTrack = (st.key || null) !== media.key;
+  if (!newTrack && state === media.state && Math.abs(pos - expected) < 2) return;
+  let track = null;
+  if (newTrack && st.key) {
+    const g = guess(splitKey(st.key)[1]);
+    track = {
+      title: info.title || g.title,
+      artist: info.artist || g.artist || null,
+      album: info.album || null,
+      cover: info.cover || null,
+      duration: st.duration || info.duration || null,
+    };
+  }
+  Object.assign(media, { key: st.key || null, state, pos, at: now });
+  invoke('media_update', { state, position: st.key ? pos : null, track }).catch(() => {});
+}
+
 function reportHotkeyErrors(errors) {
   if (errors && errors.length) toast(`Хоткеи: ${errors.join('; ')}`, { error: true, ms: 7000 });
 }
@@ -937,9 +1092,12 @@ el.search.addEventListener('input', () => {
   if (!S.cur) showCard({ play: false, animate: false });
 });
 
-$('btn-next').addEventListener('click', () => step(1));
-$('btn-prev').addEventListener('click', () => step(-1));
-el.play.addEventListener('click', togglePlay);
+$('ctl-next').addEventListener('click', () => step(1, { play: true }));
+$('ctl-prev').addEventListener('click', () => step(-1, { play: true }));
+$('ctl-shuffle').addEventListener('click', toggleShuffle);
+$('ctl-repeat').addEventListener('click', cycleRepeat);
+// The card's buttons must not start a drag or a swipe of the card.
+for (const b of document.querySelectorAll('.controls button')) b.addEventListener('pointerdown', (e) => e.stopPropagation());
 $('btn-settings').addEventListener('click', openSettings);
 $('btn-rescan').addEventListener('click', rescan);
 el.out.addEventListener('click', toggleExclusive);
@@ -991,6 +1149,10 @@ document.addEventListener('keydown', (e) => {
     case 'KeyP': focusPlaying(); break;
     case 'KeyT': toggleTheme(); break;
     case 'KeyV': cycleViz(); break;
+    case 'KeyH': toggleShuffle(); break;
+    case 'KeyL': cycleRepeat(); break;
+    case 'KeyF': toggleFocus(); break;
+    case 'Escape': if (document.body.classList.contains('focus')) toggleFocus(); break;
     case 'KeyR': rescan(); break;
     case 'Digit1': switchTab('inbox'); break;
     case 'Digit2': switchTab('fav'); break;
@@ -1070,13 +1232,18 @@ document.querySelectorAll('#theme-seg button').forEach((b) =>
   S.cfg = await invoke('get_config');
   applyTheme(S.cfg.theme);
   Viz.apply(S.cfg.viz, S.cfg.viz_intensity);
-  setPlayIcon(el.play, false);
   setPlayIcon($('card-play'), false);
+  $('ctl-prev').innerHTML = ICON.prev;
+  $('ctl-next').innerHTML = ICON.next;
+  $('ctl-shuffle').innerHTML = ICON.shuffle;
+  $('ctl-repeat').innerHTML = ICON.repeat;
+  renderOrder();
   el.volume.value = Math.round(S.cfg.volume * 100);
   setFill(el.volume);
   setFill(el.seek);
   await rescan();
   reportHotkeyErrors(await invoke('apply_hotkeys'));
+  if (window.resumeAfterUpdate) await window.resumeAfterUpdate();
   if (!S.cfg.inbox) openSettings();
   setInterval(pollStatus, 250);
 })();

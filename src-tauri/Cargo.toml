@@ -1,6 +1,6 @@
 [package]
 name = "riffle"
-version = "0.1.4"
+version = "0.1.5"
 description = "Swipe-sorting lossless music player"
 license = "GPL-3.0-or-later"
 edition = "2021"
@@ -27,6 +27,7 @@ base64 = "0.22"
 tauri-plugin-global-shortcut = "2"
 flacenc = "0.5.1"
 encoding_rs = "0.8.44"
+souvlaki = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.19"
